@@ -1,5 +1,32 @@
-import { Types } from 'mongoose';
-import { scrubSensitiveFields } from './transform.interceptor';
+import { ExecutionContext } from '@nestjs/common';
+import { model, Schema, Types } from 'mongoose';
+import { firstValueFrom, of } from 'rxjs';
+import { scrubSensitiveFields, TransformInterceptor } from './transform.interceptor';
+
+describe('post publishing responses', () => {
+  const Post = model('PublishResponseTestPost', new Schema({
+    status: String,
+    targets: [Schema.Types.Mixed],
+  }));
+
+  it.each(['published', 'awaiting_share', 'failed'])('returns the %s outcome to the composer', async (status) => {
+    const accountId = new Types.ObjectId();
+    const errorMessage = status === 'failed' ? 'Facebook rejected the post.' : undefined;
+    const post = new Post({
+      status,
+      targets: [{ accountId: { _id: accountId, accessTokenEncrypted: 'secret' }, status, errorMessage }],
+    });
+    const response = await firstValueFrom(new TransformInterceptor().intercept(
+      {} as ExecutionContext, { handle: () => of(post) },
+    ));
+
+    expect(response.data).toEqual({
+      _id: post._id.toHexString(),
+      status,
+      targets: [{ accountId: { _id: accountId.toHexString() }, status, errorMessage }],
+    });
+  });
+});
 
 describe('scrubSensitiveFields', () => {
   it('serializes ObjectIds as 24-char hex strings instead of walking their internals', () => {

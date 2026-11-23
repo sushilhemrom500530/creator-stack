@@ -76,7 +76,9 @@ export class TransformInterceptor<T> implements NestInterceptor<T, any> {
 
         let data = res;
 
-        if (res && typeof res === 'object' && !Array.isArray(res)) {
+        // Leave documents intact for scrubSensitiveFields to serialize with toObject().
+        // Spreading a document here would move its public fields under _doc.
+        if (res && typeof res === 'object' && !Array.isArray(res) && typeof res.toObject !== 'function') {
           if (res.data !== undefined) {
             data = res.data;
           } else if (res.results !== undefined) {

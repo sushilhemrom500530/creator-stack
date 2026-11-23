@@ -89,7 +89,7 @@ function PublishDialogBody({ submitting, accountCount, hasAssistedTargets, onCan
             centered
             width={520}
             onCancel={submitting ? undefined : onCancel}
-            maskClosable={!submitting}
+            mask={{ closable: !submitting }}
             closable={!submitting}
             title={<span className="text-base font-semibold">When should this go out?</span>}
             footer={
