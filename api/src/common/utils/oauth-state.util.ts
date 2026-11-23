@@ -6,6 +6,8 @@ export interface OAuthStatePayload {
   platform: string;
   frontendUrl?: string;
   redirectUri?: string;
+  /** `popup`: the flow runs in a popup window and must land on the frontend's /oauth/complete page. */
+  display?: 'popup' | 'page';
   nonce: string;
   timestamp: number;
 }

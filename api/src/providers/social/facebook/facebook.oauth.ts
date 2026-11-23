@@ -8,6 +8,7 @@ import {
   FacebookPageAccount,
   FacebookPermissionsResponse,
 } from './facebook.types';
+import { AuthorizationUrlOptions } from '../social-provider.types';
 
 export const DEFAULT_FACEBOOK_SCOPES = [
   'public_profile',
@@ -56,32 +57,55 @@ export class FacebookOAuth {
     return `https://graph.facebook.com/${version}`;
   }
 
-  private getScopes(): string[] {
-    return (
-      this.configService.get<string[]>('social.meta.scopes.facebook') || DEFAULT_FACEBOOK_SCOPES
-    );
+  /**
+   * Permissions requested in the Facebook dialog. Always includes `public_profile` (the person's own
+   * account, the primary connection) plus the Page permissions. A "Facebook Login for Business" app
+   * rejects a login that asks for `public_profile` alone ("This app needs at least one supported
+   * permission"), and the Page permissions let the person optionally share Pages in the same step.
+   */
+  getScopes(): string[] {
+    const configured = this.configService.get<string[]>('social.meta.scopes.facebook');
+    const scopes = configured && configured.length > 0 ? configured : DEFAULT_FACEBOOK_SCOPES;
+    return Array.from(new Set(['public_profile', ...scopes.map((s) => s.trim()).filter(Boolean)]));
+  }
+
+  /** Facebook Login for Business configuration id (META_FACEBOOK_CONFIG_ID), when one is set up. */
+  getLoginConfigId(): string | undefined {
+    const id =
+      this.configService.get<string>('social.meta.facebookConfigId') ||
+      this.configService.get<string>('META_FACEBOOK_CONFIG_ID');
+    return id?.trim() || undefined;
   }
 
   /**
    * Generates Meta OAuth dialog URL.
    */
-  getAuthorizationUrl(state: string, redirectUri?: string): string {
+  getAuthorizationUrl(state: string, redirectUri?: string, options?: AuthorizationUrlOptions): string {
     const appId = this.getAppId();
     if (!appId) {
       throw new BadRequestException('META_APP_ID is not configured in server environment.');
     }
 
     const callbackUrl = redirectUri || this.getDefaultCallbackUrl();
-    const scopes = this.getScopes().join(',');
     const version = this.configService.get<string>('social.meta.graphVersion') || 'v21.0';
+    const configId = this.getLoginConfigId();
 
     const params = new URLSearchParams({
       client_id: appId,
       redirect_uri: callbackUrl,
       state,
-      scope: scopes,
       response_type: 'code',
+      // `popup` renders Facebook's compact dialog sized for a popup window (shows
+      // "Continue as <name>" when the browser is already signed in to Facebook).
+      display: options?.display === 'popup' ? 'popup' : 'page',
     });
+    // Login for Business: a configuration defines the permissions; otherwise request them directly.
+    if (configId) {
+      params.set('config_id', configId);
+      params.set('override_default_response_type', 'true');
+    } else {
+      params.set('scope', this.getScopes().join(','));
+    }
 
     return `https://www.facebook.com/${version}/dialog/oauth?${params.toString()}`;
   }
@@ -219,4 +243,32 @@ export class FacebookOAuth {
       return null;
     }
   }
+
+  /**
+   * Reads the personal Facebook profile that authorized the connection (needs only `public_profile`).
+   * Used purely for display ("Connected via <name>"): Meta's API does not allow publishing to
+   * personal profiles, so this identity is never a publishing target. Returns null on any failure
+   * so a profile lookup can never break an otherwise valid Page connection.
+   */
+  async fetchUserProfile(userAccessToken: string): Promise<FacebookUserIdentity | null> {
+    const url = `${this.getGraphApiUrl()}/me?${this.withAuth({ fields: 'id,name,picture.width(200).height(200){url}' }, userAccessToken)}`;
+    try {
+      const response = await fetch(url, { method: 'GET', signal: AbortSignal.timeout(15_000) });
+      const data = await response.json();
+      if (!response.ok || data?.error || !data?.id) {
+        this.logger.warn(`Could not read Facebook user profile: ${JSON.stringify(data?.error || data)}`);
+        return null;
+      }
+      return { id: data.id, name: data.name || 'Facebook user', pictureUrl: data.picture?.data?.url };
+    } catch (error: any) {
+      this.logger.warn(`Could not read Facebook user profile: ${error.message}`);
+      return null;
+    }
+  }
+}
+
+export interface FacebookUserIdentity {
+  id: string;
+  name: string;
+  pictureUrl?: string;
 }

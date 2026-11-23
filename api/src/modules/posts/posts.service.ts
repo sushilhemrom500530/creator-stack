@@ -25,6 +25,32 @@ import {
   isFacebookVideoUrl,
 } from '../../providers/social/facebook/facebook.provider';
 
+/** A scheduled time must leave the scheduler (30s cycle) room to pick it up. */
+export const MIN_SCHEDULE_LEAD_MS = 60 * 1000;
+/** Upper bound for scheduling: long-lived tokens and media links are not guaranteed beyond this. */
+export const MAX_SCHEDULE_AHEAD_MS = 365 * 24 * 60 * 60 * 1000;
+
+/**
+ * Validates a requested schedule time and returns it as a Date.
+ * Throws a user-facing error when it is missing, malformed, too soon or too far ahead.
+ */
+export function parseScheduleTime(value: string | Date | undefined | null, now = Date.now()): Date {
+  if (!value) throw new BadRequestException('Choose a date and time to schedule the post.');
+  const when = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(when.getTime())) throw new BadRequestException('The scheduled time is not a valid date.');
+  if (when.getTime() < now + MIN_SCHEDULE_LEAD_MS) {
+    throw new BadRequestException('Choose a time at least 1 minute in the future.');
+  }
+  if (when.getTime() > now + MAX_SCHEDULE_AHEAD_MS) {
+    throw new BadRequestException('Posts can be scheduled up to 1 year ahead.');
+  }
+  return when;
+}
+
+function assertObjectId(value: string, label: string): void {
+  if (!Types.ObjectId.isValid(value)) throw new BadRequestException(`Invalid ${label}.`);
+}
+
 @Injectable()
 export class PostsService {
   private readonly logger = new Logger(PostsService.name);
@@ -112,10 +138,18 @@ export class PostsService {
    * Creates a new Post (Draft, Scheduled, or Direct Publishing Queue).
    */
   async create(userId: string, dto: CreatePostDto): Promise<PostDocument> {
+    assertObjectId(dto.workspaceId, 'workspace');
     await this.verifyWorkspaceAccess(dto.workspaceId, userId);
 
     if (!dto.targets || dto.targets.length === 0) {
       throw new BadRequestException('At least one target social account must be selected.');
+    }
+    dto.targets.forEach((t) => assertObjectId(t.accountId, 'account'));
+    if (new Set(dto.targets.map((t) => t.accountId)).size !== dto.targets.length) {
+      throw new BadRequestException('Each account can only be selected once per post.');
+    }
+    if (!dto.baseContent?.trim()) {
+      throw new BadRequestException('Post text is required.');
     }
 
     this.validatePlatformConstraints(dto);
@@ -134,16 +168,21 @@ export class PostsService {
 
     this.validateTargetAccounts(dto, validAccounts);
 
-    // Determine Post Status
-    let status = dto.status || PostStatus.DRAFT;
+    // Determine Post Status: publish now, schedule, or draft (the default). Never ambiguous.
+    if (dto.publishNow && dto.scheduledAt) {
+      throw new BadRequestException('Choose either "Publish now" or a scheduled time, not both.');
+    }
+    let status: PostStatus;
+    let scheduledAt: Date | null = null;
     if (dto.publishNow) {
       status = PostStatus.PUBLISHING;
-    } else if (dto.scheduledAt) {
-      const scheduleTime = new Date(dto.scheduledAt).getTime();
-      if (scheduleTime <= Date.now()) {
-        throw new BadRequestException('Scheduled date must be in the future.');
-      }
+    } else if (dto.scheduledAt || dto.status === PostStatus.SCHEDULED) {
+      scheduledAt = parseScheduleTime(dto.scheduledAt);
       status = PostStatus.SCHEDULED;
+    } else if (!dto.status || dto.status === PostStatus.DRAFT) {
+      status = PostStatus.DRAFT;
+    } else {
+      throw new BadRequestException('New posts can only be drafts, scheduled, or published now.');
     }
 
     const postTargets = dto.targets.map((t) => ({
@@ -163,7 +202,7 @@ export class PostsService {
       mediaUrls: dto.mediaUrls || [],
       targets: postTargets,
       status,
-      scheduledAt: dto.scheduledAt ? new Date(dto.scheduledAt) : null,
+      scheduledAt,
       tags: dto.tags || [],
       metadata: dto.metadata || {},
     });
@@ -172,13 +211,31 @@ export class PostsService {
     this.logger.log(`Created post [${saved._id}] with status [${status}] in workspace ${dto.workspaceId}`);
 
     if (dto.publishNow) {
-      // Dispatches asynchronous multi-platform publishing
-      this.publishingService.publishPost(saved._id).catch((err) => {
-        this.logger.error(`Error during direct publishing for post [${saved._id}]: ${err.message}`);
-      });
+      // Publish in the same request so the caller gets each platform's real outcome. Per-platform
+      // failures are recorded on the targets; anything unexpected must not leave the post stuck.
+      try {
+        return await this.publishingService.publishPost(saved._id);
+      } catch (err: any) {
+        this.logger.error(`Direct publishing failed for post [${saved._id}]: ${err.message}`);
+        return this.markPublishFailed(saved, 'Publishing could not be started. Please retry.');
+      }
     }
 
     return saved;
+  }
+
+  /** Records an unexpected publishing failure on every unfinished target so the post can be retried. */
+  private async markPublishFailed(post: PostDocument, reason: string): Promise<PostDocument> {
+    for (const target of post.targets) {
+      if (target.status === PostTargetStatus.PUBLISHED || target.status === PostTargetStatus.AWAITING_SHARE) continue;
+      target.status = PostTargetStatus.FAILED;
+      target.errorMessage = reason;
+    }
+    post.status = post.targets.some((t) => t.status === PostTargetStatus.PUBLISHED)
+      ? PostStatus.PARTIALLY_PUBLISHED
+      : PostStatus.FAILED;
+    post.markModified('targets');
+    return post.save();
   }
 
   /**
@@ -268,7 +325,10 @@ export class PostsService {
     if (dto.baseContent) post.baseContent = dto.baseContent;
     if (dto.mediaUrls) post.mediaUrls = dto.mediaUrls;
     if (dto.status) post.status = dto.status;
-    if (dto.scheduledAt) post.scheduledAt = new Date(dto.scheduledAt);
+    if (dto.scheduledAt) post.scheduledAt = parseScheduleTime(dto.scheduledAt);
+    if (post.status === PostStatus.SCHEDULED && !post.scheduledAt) {
+      throw new BadRequestException('Choose a date and time to schedule the post.');
+    }
     if (dto.tags) post.tags = dto.tags;
     if (dto.metadata) post.metadata = { ...post.metadata, ...dto.metadata };
 
@@ -308,13 +368,14 @@ export class PostsService {
 
     const wsObjectId = new Types.ObjectId(workspaceId);
 
-    const [total, drafts, scheduled, publishing, published, failed] = await Promise.all([
+    const [total, drafts, scheduled, publishing, published, failed, awaitingShare] = await Promise.all([
       this.postModel.countDocuments({ workspaceId: wsObjectId, isDeleted: false }),
       this.postModel.countDocuments({ workspaceId: wsObjectId, status: PostStatus.DRAFT, isDeleted: false }),
       this.postModel.countDocuments({ workspaceId: wsObjectId, status: PostStatus.SCHEDULED, isDeleted: false }),
       this.postModel.countDocuments({ workspaceId: wsObjectId, status: PostStatus.PUBLISHING, isDeleted: false }),
       this.postModel.countDocuments({ workspaceId: wsObjectId, status: PostStatus.PUBLISHED, isDeleted: false }),
       this.postModel.countDocuments({ workspaceId: wsObjectId, status: PostStatus.FAILED, isDeleted: false }),
+      this.postModel.countDocuments({ workspaceId: wsObjectId, status: PostStatus.AWAITING_SHARE, isDeleted: false }),
     ]);
 
     return {
@@ -324,6 +385,7 @@ export class PostsService {
       publishing,
       published,
       failed,
+      awaitingShare,
     };
   }
 

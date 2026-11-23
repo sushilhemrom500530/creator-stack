@@ -65,6 +65,7 @@ export class SocialAccountsController {
   @ApiQuery({ name: 'workspaceId', required: true })
   @ApiQuery({ name: 'redirectUri', required: false })
   @ApiQuery({ name: 'frontendUrl', required: false })
+  @ApiQuery({ name: 'display', required: false, enum: ['popup', 'page'], description: 'popup = compact consent window that reports back to the opener' })
   @ApiResponse({ status: HttpStatus.OK, description: 'Authorization URL and state generated' })
   async getAuthorizationUrl(
     @Param('platform') platform: SocialPlatform,
@@ -72,6 +73,7 @@ export class SocialAccountsController {
     @CurrentUser('userId') userId: string,
     @Query('redirectUri') redirectUri?: string,
     @Query('frontendUrl') frontendUrlQuery?: string,
+    @Query('display') display?: string,
     @Req() req?: Request,
   ) {
     let cleanFrontendUrl: string | undefined;
@@ -81,7 +83,14 @@ export class SocialAccountsController {
         cleanFrontendUrl = new URL(origin).origin;
       } catch (_) {}
     }
-    return this.socialAccountsService.getAuthorizationUrl(platform, workspaceId, userId, redirectUri, cleanFrontendUrl);
+    return this.socialAccountsService.getAuthorizationUrl(
+      platform,
+      workspaceId,
+      userId,
+      redirectUri,
+      cleanFrontendUrl,
+      display === 'popup' ? 'popup' : 'page',
+    );
   }
 
   /**
@@ -108,6 +117,7 @@ export class SocialAccountsController {
       .map((o) => o.trim().replace(/\/$/, ''))
       .filter(Boolean);
     let frontendUrl = allowedOrigins[0] || 'http://localhost:3000';
+    let isPopup = false;
     if (state) {
       try {
         const payload = validateOAuthState(state);
@@ -115,21 +125,37 @@ export class SocialAccountsController {
         if (payload.frontendUrl && allowedOrigins.includes(payload.frontendUrl.replace(/\/$/, ''))) {
           frontendUrl = payload.frontendUrl;
         }
+        isPopup = payload.display === 'popup';
       } catch (_) {}
     }
 
+    // Popup flows land on a lightweight page that hands the result to the opener and closes itself;
+    // full-page flows return to the connected-accounts screen.
+    const resultPath = isPopup ? '/oauth/complete' : '/user/connected-accounts';
+    const redirectWith = (params: Record<string, string>) =>
+      res.redirect(`${frontendUrl}${resultPath}?${new URLSearchParams(params).toString()}`);
+
     if (error || !code) {
+      // User pressed "Cancel"/"Not now" in the dialog: report it as a cancellation, not a failure.
+      const cancelled = error === 'access_denied';
       const errorMsg = errorDescription || error || 'Authorization was denied or cancelled.';
-      return res.redirect(`${frontendUrl}/user/connected-accounts?status=error&message=${encodeURIComponent(errorMsg)}`);
+      return redirectWith({ status: cancelled ? 'cancelled' : 'error', platform, message: errorMsg });
     }
 
     try {
       const account = await this.socialAccountsService.handleOAuthCallback(platform, code, state);
-      
-      // Redirect to frontend connected accounts page with success indicator
-      return res.redirect(`${frontendUrl}/user/connected-accounts?status=success&platform=${platform}&accountId=${account._id}`);
+      return redirectWith({
+        status: 'success',
+        platform,
+        accountId: account._id.toString(),
+        accountName: account.accountName || '',
+        // Facebook: 'profile' = the person's own account (primary connection).
+        connectionType: account.metadata?.connectionType || '',
+        // Facebook Pages connected in the same login, alongside the main account.
+        pagesConnected: String(Array.isArray(account.metadata?.connectedPageIds) ? account.metadata.connectedPageIds.length : 0),
+      });
     } catch (error: any) {
-      return res.redirect(`${frontendUrl}/user/connected-accounts?status=error&message=${encodeURIComponent(error.message)}`);
+      return redirectWith({ status: 'error', platform, message: error.message });
     }
   }
 

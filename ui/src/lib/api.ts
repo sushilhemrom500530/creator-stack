@@ -14,6 +14,23 @@ export function getActiveWorkspaceId(): string {
   return val;
 }
 
+/**
+ * Human-readable message from an API error body. Validation failures carry the actual reasons in
+ * `errors[]` ("Validation failed." alone tells the user nothing), so those are surfaced instead.
+ */
+export function extractErrorMessage(data: any, status: number): string {
+  const details: string[] = Array.isArray(data?.errors)
+    ? data.errors.map((e: any) => (typeof e === 'string' ? e : e?.message)).filter(Boolean)
+    : [];
+  if (details.length > 0) return Array.from(new Set(details)).join(' ');
+  const msg = data?.message || data?.error;
+  if (Array.isArray(msg)) return msg.join(', ');
+  if (typeof msg === 'string' && msg.trim()) return msg;
+  if (status === 413) return 'The file is too large.';
+  if (status >= 500) return 'Something went wrong on our side. Please try again.';
+  return `Request failed with status ${status}`;
+}
+
 interface RequestOptions extends RequestInit {
   params?: Record<string, string | number | boolean | undefined>;
 }
@@ -62,8 +79,7 @@ async function request<T>(endpoint: string, options: RequestOptions = {}): Promi
         window.location.href = `/auth/login?expired=true&redirect=${encodeURIComponent(window.location.pathname)}`;
       }
     }
-    const errorMsg = data?.message || data?.error || `Request failed with status ${response.status}`;
-    throw new Error(Array.isArray(errorMsg) ? errorMsg.join(', ') : errorMsg);
+    throw new Error(extractErrorMessage(data, response.status));
   }
 
   return (data?.data !== undefined ? data.data : data) as T;
@@ -105,8 +121,14 @@ export const socialAccountsApi = {
     return api.get<any>('/social-accounts/health', params);
   },
 
-  getOAuthUrl: (platform: string, workspaceId?: string, redirectUri?: string, frontendUrl?: string) => {
-    const params: Record<string, any> = {};
+  getOAuthUrl: (
+    platform: string,
+    workspaceId?: string,
+    redirectUri?: string,
+    frontendUrl?: string,
+    display: 'popup' | 'page' = 'page',
+  ) => {
+    const params: Record<string, any> = { display };
     if (workspaceId && workspaceId !== '[object Object]') params.workspaceId = workspaceId;
     if (redirectUri) params.redirectUri = redirectUri;
     if (frontendUrl) params.frontendUrl = frontendUrl;
@@ -138,7 +160,7 @@ export const postsApi = {
     api.get<any>(`/posts/${id}`),
 
   getSummary: (workspaceId: string) =>
-    api.get<{ total: number; drafts: number; scheduled: number; publishing: number; published: number; failed: number }>('/posts/summary', { workspaceId }),
+    api.get<{ total: number; drafts: number; scheduled: number; publishing: number; published: number; failed: number; awaitingShare?: number }>('/posts/summary', { workspaceId }),
 
   updatePost: (id: string, updateDto: any) =>
     api.patch<any>(`/posts/${id}`, updateDto),
@@ -163,26 +185,83 @@ export const publishingApi = {
 
   retryTarget: (postId: string, accountId: string) =>
     api.post<any>(`/publishing/posts/${postId}/retry-target/${accountId}`),
+
+  /** Assisted publishing: the user shared the post through Facebook's own dialog. */
+  markShared: (postId: string, accountId: string, postUrl?: string) =>
+    api.post<any>(`/publishing/posts/${postId}/targets/${accountId}/mark-shared`, postUrl ? { postUrl } : {}),
 };
 
 // Uploads & Media Library API Endpoints
-export const uploadsApi = {
-  uploadCloudinary: async (file: File, workspaceId: string, folder = 'creator-stack') => {
-    const formData = new FormData();
-    formData.append('file', file);
-    formData.append('workspaceId', workspaceId);
-    formData.append('folder', folder);
+/** Media record returned by the uploads API. */
+export interface UploadedMedia {
+  _id: string;
+  url: string;
+  secureUrl: string;
+  thumbnailUrl?: string;
+  resourceType: 'image' | 'video' | 'raw';
+  mimeType: string;
+  originalName: string;
+  size: number;
+  width?: number;
+  height?: number;
+  duration?: number;
+}
 
-    const token = getAuthToken();
-    const res = await fetch(`${API_BASE_URL}/uploads/cloudinary`, {
-      method: 'POST',
-      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-      body: formData,
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data?.message || 'Upload failed');
-    return data?.data || data;
-  },
+export interface UploadOptions {
+  folder?: string;
+  /** 0–100 as the file is sent to the server. */
+  onProgress?: (percent: number) => void;
+  signal?: AbortSignal;
+}
+
+export const uploadsApi = {
+  /**
+   * Uploads one file to Cloudinary through the API. Uses XHR so callers get real upload progress
+   * (fetch has no upload progress events) and can cancel it.
+   */
+  uploadCloudinary: (file: File, workspaceId: string, options: UploadOptions = {}): Promise<UploadedMedia> =>
+    new Promise((resolve, reject) => {
+      const formData = new FormData();
+      formData.append('file', file);
+      formData.append('workspaceId', workspaceId);
+      if (options.folder) formData.append('folder', options.folder);
+
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `${API_BASE_URL}/uploads/cloudinary`);
+      const token = getAuthToken();
+      if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable) options.onProgress?.(Math.min(99, Math.round((e.loaded / e.total) * 100)));
+      };
+      xhr.onload = () => {
+        let body: any = null;
+        try {
+          body = JSON.parse(xhr.responseText);
+        } catch {
+          /* non-JSON error page */
+        }
+        if (xhr.status >= 200 && xhr.status < 300) {
+          const media = body?.data ?? body;
+          if (!media?.secureUrl && !media?.url) return reject(new Error('Upload finished but no file link was returned.'));
+          options.onProgress?.(100);
+          return resolve(media as UploadedMedia);
+        }
+        if (xhr.status === 401 && typeof window !== 'undefined') {
+          window.location.href = `/auth/login?expired=true&redirect=${encodeURIComponent(window.location.pathname)}`;
+        }
+        reject(new Error(extractErrorMessage(body, xhr.status)));
+      };
+      xhr.onerror = () => reject(new Error('Network error while uploading. Check your connection and try again.'));
+      xhr.ontimeout = () => reject(new Error('The upload timed out. Please try again.'));
+      xhr.onabort = () => reject(new DOMException('Upload cancelled', 'AbortError'));
+
+      if (options.signal) {
+        if (options.signal.aborted) return reject(new DOMException('Upload cancelled', 'AbortError'));
+        options.signal.addEventListener('abort', () => xhr.abort(), { once: true });
+      }
+      xhr.send(formData);
+    }),
 
   uploadS3: async (file: File, workspaceId: string, folder = 'creator-stack') => {
     const formData = new FormData();

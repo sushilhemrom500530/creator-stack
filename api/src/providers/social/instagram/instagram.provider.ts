@@ -9,6 +9,7 @@ import {
   PublishResult,
   AnalyticsParams,
   AnalyticsResult,
+  AuthorizationUrlOptions,
 } from '../social-provider.types';
 import { InstagramOAuth } from './instagram.oauth';
 import { InstagramClient } from './instagram.client';
@@ -26,8 +27,8 @@ export class InstagramProvider implements SocialProvider {
   /**
    * Generates Instagram OAuth Authorization URL.
    */
-  getAuthorizationUrl(state: string, redirectUri?: string): string {
-    return this.instagramOAuth.getAuthorizationUrl(state, redirectUri);
+  getAuthorizationUrl(state: string, redirectUri?: string, options?: AuthorizationUrlOptions): string {
+    return this.instagramOAuth.getAuthorizationUrl(state, redirectUri, options);
   }
 
   /**

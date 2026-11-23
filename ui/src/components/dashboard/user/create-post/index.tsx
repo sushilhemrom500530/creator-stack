@@ -2,13 +2,12 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { App, Spin } from "antd";
+import { App, Progress, Spin } from "antd";
 import {
     PenSquare,
     Image as ImageIcon,
     Sparkles,
     Send,
-    Clock,
     CheckCircle2,
     Globe,
     X,
@@ -18,8 +17,11 @@ import {
     Save,
     Plus,
     Film,
+    RotateCcw,
+    CalendarClock,
 } from "lucide-react";
 import { FaTwitter, FaLinkedin, FaFacebook, FaInstagram, FaThreads } from "react-icons/fa6";
+import type { IconType } from "react-icons";
 import {
     socialAccountsApi,
     postsApi,
@@ -28,6 +30,22 @@ import {
     aiApi,
     ensureActiveWorkspaceId,
 } from "@/lib/api";
+import FacebookShareDialog, {
+    toFacebookShareTarget,
+    type FacebookShareTarget,
+} from "@/components/dashboard/user/shared/facebook-share-dialog";
+import PublishDialog, { type PublishChoice } from "./publish-dialog";
+import {
+    ACCEPT_ATTRIBUTE,
+    PLATFORM_LIMITS,
+    characterLimit,
+    mediaKindOf,
+    runWithConcurrency,
+    validateComposer,
+    validateFileForUpload,
+    validateMediaSet,
+    type MediaKind,
+} from "./post-rules";
 
 interface ConnectedAccount {
     _id: string;
@@ -36,12 +54,23 @@ interface ConnectedAccount {
     username?: string;
     profilePictureUrl?: string;
     status: string;
+    metadata?: { connectionType?: "page" | "profile" };
 }
 
 interface MediaItem {
-    url: string;
-    type: "image" | "video";
+    key: string;
+    file: File;
     name: string;
+    type: MediaKind;
+    /** Local object URL so the preview shows instantly, before the upload finishes. */
+    localUrl: string;
+    status: "uploading" | "done" | "error";
+    progress: number;
+    /** Cloudinary HTTPS link used for publishing. */
+    url?: string;
+    thumbnailUrl?: string;
+    error?: string;
+    controller?: AbortController;
 }
 
 interface PublishTargetResult {
@@ -51,30 +80,49 @@ interface PublishTargetResult {
     status: string;
     externalPostUrl?: string;
     errorMessage?: string;
+    /** Ready-made input for the Facebook share dialog (awaiting_share targets only). */
+    share?: FacebookShareTarget;
 }
 
-const PLATFORM_META: Record<string, { label: string; icon: any; color: string; maxChars: number }> = {
-    facebook: { label: "Facebook", icon: FaFacebook, color: "bg-blue-600", maxChars: 63206 },
-    instagram: { label: "Instagram", icon: FaInstagram, color: "bg-pink-600", maxChars: 2200 },
-    threads: { label: "Threads", icon: FaThreads, color: "bg-zinc-900", maxChars: 500 },
-    x: { label: "X / Twitter", icon: FaTwitter, color: "bg-sky-500", maxChars: 280 },
-    linkedin: { label: "LinkedIn", icon: FaLinkedin, color: "bg-blue-700", maxChars: 3000 },
+interface ApiPostTarget {
+    accountId: string | { _id: string; accountName?: string; profilePictureUrl?: string } | null;
+    platform: string;
+    status: string;
+    externalPostUrl?: string;
+    errorMessage?: string;
+    platformContent?: string;
+    mediaOverrides?: string[];
+    options?: { linkUrl?: string } & Record<string, unknown>;
+}
+
+/** Post as returned by the posts/publishing API. */
+interface ApiPost {
+    _id: string;
+    status: string;
+    baseContent?: string;
+    mediaUrls?: string[];
+    targets?: ApiPostTarget[];
+}
+
+const errorText = (error: unknown, fallback: string) =>
+    error instanceof Error && error.message ? error.message : fallback;
+
+/** Facebook personal accounts can't be posted to by apps: the user finishes the post in Facebook. */
+const isAssistedAccount = (a: ConnectedAccount) => a.platform === "facebook" && a.metadata?.connectionType === "profile";
+
+const PLATFORM_META: Record<string, { label: string; icon: IconType; color: string }> = {
+    facebook: { label: "Facebook", icon: FaFacebook, color: "bg-blue-600" },
+    instagram: { label: "Instagram", icon: FaInstagram, color: "bg-pink-600" },
+    threads: { label: "Threads", icon: FaThreads, color: "bg-zinc-900" },
+    x: { label: "X / Twitter", icon: FaTwitter, color: "bg-sky-500" },
+    linkedin: { label: "LinkedIn", icon: FaLinkedin, color: "bg-blue-700" },
 };
 
 const BLOCKED_STATUSES = new Set(["needs_reauth", "revoked", "expired"]);
-const FACEBOOK_MAX_PHOTOS = 10;
-const VIDEO_URL = /\.(mp4|mov|m4v|avi|wmv|webm|mkv|3gp)(\?|#|$)/i;
+const UPLOAD_CONCURRENCY = 3;
 
-function isVideo(file: File) {
-    return file.type.startsWith("video/");
-}
-
-function toLocalInputMin() {
-    const d = new Date(Date.now() + 5 * 60 * 1000);
-    d.setSeconds(0, 0);
-    const offset = d.getTimezoneOffset() * 60000;
-    return new Date(d.getTime() - offset).toISOString().slice(0, 16);
-}
+let mediaKeySeq = 0;
+const nextMediaKey = () => `m${Date.now().toString(36)}${(mediaKeySeq++).toString(36)}`;
 
 export default function CreatePostComponent() {
     const { message } = App.useApp();
@@ -87,34 +135,50 @@ export default function CreatePostComponent() {
 
     const [content, setContent] = useState("");
     const [media, setMedia] = useState<MediaItem[]>([]);
-    const [isUploading, setIsUploading] = useState(false);
+    const [isDragging, setIsDragging] = useState(false);
     const [showLink, setShowLink] = useState(false);
     const [linkUrl, setLinkUrl] = useState("");
-    const [scheduledTime, setScheduledTime] = useState("");
 
     const [isGenerating, setIsGenerating] = useState(false);
-    const [submitting, setSubmitting] = useState<null | "publish" | "schedule" | "draft">(null);
+    const [publishDialogOpen, setPublishDialogOpen] = useState(false);
+    const [submitting, setSubmitting] = useState<null | "post" | "draft">(null);
     const [result, setResult] = useState<{ postId: string; status: string; targets: PublishTargetResult[] } | null>(null);
+    const [scheduledNotice, setScheduledNotice] = useState<{ at: Date; accounts: number } | null>(null);
     const [retrying, setRetrying] = useState<string | null>(null);
+    const [shareTarget, setShareTarget] = useState<FacebookShareTarget | null>(null);
 
+    // Object URLs and in-flight uploads are released when the page unmounts.
+    const mediaRef = useRef<MediaItem[]>([]);
+    useEffect(() => {
+        mediaRef.current = media;
+    }, [media]);
+    useEffect(
+        () => () => {
+            for (const m of mediaRef.current) {
+                m.controller?.abort();
+                URL.revokeObjectURL(m.localUrl);
+            }
+        },
+        [],
+    );
+
+    // Runs once on mount (isLoadingAccounts starts true).
     const loadAccounts = useCallback(async () => {
-        setIsLoadingAccounts(true);
         try {
             const wsId = await ensureActiveWorkspaceId();
             setWorkspaceId(wsId);
             const list = await socialAccountsApi.getAccounts(wsId);
             const supported = (list || []).filter((a: ConnectedAccount) => PLATFORM_META[a.platform]);
             setAccounts(supported);
-            // Pre-select healthy Facebook Pages so the most common flow is one click.
-            setSelectedAccountIds((prev) =>
-                prev.length > 0
-                    ? prev
-                    : supported
-                        .filter((a: ConnectedAccount) => a.platform === "facebook" && a.status === "active")
-                        .map((a: ConnectedAccount) => a._id),
-            );
-        } catch (error: any) {
-            message.error(`Could not load your connected accounts: ${error.message}`);
+            // Pre-select the main Facebook account (falling back to active Facebook Pages) so the common flow is one click.
+            setSelectedAccountIds((prev) => {
+                if (prev.length > 0) return prev;
+                const activeFacebook = supported.filter((a: ConnectedAccount) => a.platform === "facebook" && a.status === "active");
+                const main = activeFacebook.filter(isAssistedAccount);
+                return (main.length > 0 ? main : activeFacebook).map((a: ConnectedAccount) => a._id);
+            });
+        } catch (error) {
+            message.error(`Could not load your connected accounts: ${errorText(error, "please try again.")}`);
         } finally {
             setIsLoadingAccounts(false);
         }
@@ -128,13 +192,29 @@ export default function CreatePostComponent() {
         () => accounts.filter((a) => selectedAccountIds.includes(a._id)),
         [accounts, selectedAccountIds],
     );
-    const hasFacebook = selectedAccounts.some((a) => a.platform === "facebook");
-    const charLimit = selectedAccounts.length
-        ? Math.min(...selectedAccounts.map((a) => PLATFORM_META[a.platform]?.maxChars || 63206))
-        : 63206;
-    const limitingPlatform = selectedAccounts.find((a) => PLATFORM_META[a.platform]?.maxChars === charLimit);
+    const selectedPlatforms = useMemo(() => selectedAccounts.map((a) => a.platform), [selectedAccounts]);
+    const hasFacebook = selectedPlatforms.includes("facebook");
+    const hasAssisted = selectedAccounts.some(isAssistedAccount);
+    const { limit: charLimit, platform: limitingPlatform } = characterLimit(selectedPlatforms);
     const overLimit = content.length > charLimit;
     const previewAccount = selectedAccounts.find((a) => a.platform === "facebook") || selectedAccounts[0];
+
+    const uploadingCount = media.filter((m) => m.status === "uploading").length;
+    const failedCount = media.filter((m) => m.status === "error").length;
+    const readyMedia = media.filter((m) => m.status === "done" && m.url);
+
+    const validationError = useMemo(
+        () =>
+            validateComposer({
+                platforms: selectedPlatforms,
+                content,
+                mediaKinds: media.map((m) => m.type),
+                linkUrl,
+                uploading: uploadingCount,
+                failedUploads: failedCount,
+            }),
+        [selectedPlatforms, content, media, linkUrl, uploadingCount, failedCount],
+    );
 
     const toggleAccount = (account: ConnectedAccount) => {
         if (BLOCKED_STATUSES.has(account.status)) {
@@ -146,63 +226,87 @@ export default function CreatePostComponent() {
         );
     };
 
-    /** Mirrors backend rules so the user sees problems before submitting. */
-    const validationError = useMemo(() => {
-        if (selectedAccounts.length === 0) return "Select at least one account to post to.";
-        if (!content.trim() && media.length === 0 && !linkUrl.trim()) return "Write something, add media or a link.";
-        if (!content.trim()) return "Post text is required.";
-        if (overLimit) return `Text is too long for ${PLATFORM_META[limitingPlatform?.platform || "facebook"].label} (${content.length}/${charLimit}).`;
-        if (linkUrl.trim()) {
-            try {
-                const u = new URL(linkUrl.trim());
-                if (!/^https?:$/.test(u.protocol)) throw new Error();
-            } catch {
-                return "The link must be a valid http(s) URL.";
-            }
-        }
-        if (hasFacebook) {
-            const videos = media.filter((m) => m.type === "video");
-            if (videos.length > 0 && media.length > 1) return "Facebook posts can have one video or up to 10 photos, not both.";
-            if (media.length > FACEBOOK_MAX_PHOTOS) return `Facebook posts support up to ${FACEBOOK_MAX_PHOTOS} photos.`;
-        }
-        if (selectedAccounts.some((a) => a.platform === "instagram") && media.length === 0) {
-            return "Instagram needs at least one photo or video.";
-        }
-        return null;
-    }, [selectedAccounts, content, media, linkUrl, overLimit, charLimit, limitingPlatform, hasFacebook]);
+    // ---- Media upload (Cloudinary via the API) ----
 
-    const handleFiles = async (files: FileList | null) => {
-        if (!files || files.length === 0) return;
+    const patchMedia = useCallback(
+        (key: string, patch: Partial<MediaItem>) =>
+            setMedia((prev) => prev.map((m) => (m.key === key ? { ...m, ...patch } : m))),
+        [],
+    );
+
+    const uploadItem = useCallback(
+        async (item: MediaItem) => {
+            const controller = new AbortController();
+            patchMedia(item.key, { status: "uploading", progress: 0, error: undefined, controller });
+            try {
+                const uploaded = await uploadsApi.uploadCloudinary(item.file, workspaceId, {
+                    signal: controller.signal,
+                    onProgress: (progress) => patchMedia(item.key, { progress }),
+                });
+                patchMedia(item.key, {
+                    status: "done",
+                    progress: 100,
+                    url: uploaded.secureUrl || uploaded.url,
+                    thumbnailUrl: uploaded.thumbnailUrl,
+                    controller: undefined,
+                });
+            } catch (error) {
+                if ((error as { name?: string } | null)?.name === "AbortError") return; // removed by the user
+                patchMedia(item.key, { status: "error", error: errorText(error, "Upload failed."), controller: undefined });
+            }
+        },
+        [workspaceId, patchMedia],
+    );
+
+    const addFiles = async (fileList: FileList | File[] | null) => {
+        const files = Array.from(fileList || []);
+        if (fileInputRef.current) fileInputRef.current.value = "";
+        if (files.length === 0) return;
         if (!workspaceId) {
             message.error("No workspace found. Please reload the page.");
             return;
         }
-        const list = Array.from(files);
-        // Matches the server-side upload limit.
-        const tooBig = list.find((f) => f.size > 100 * 1024 * 1024);
-        if (tooBig) {
-            message.error(`${tooBig.name} is too large (max 100 MB).`);
+
+        const accepted: File[] = [];
+        for (const file of files) {
+            const problem = validateFileForUpload(file);
+            if (problem) message.error(problem);
+            else accepted.push(file);
+        }
+        if (accepted.length === 0) return;
+
+        const kinds = [...media.map((m) => m.type), ...accepted.map((f) => mediaKindOf(f) as MediaKind)];
+        const setError = validateMediaSet(kinds, selectedPlatforms);
+        if (setError) {
+            message.warning(setError);
             return;
         }
 
-        setIsUploading(true);
-        try {
-            const uploaded: MediaItem[] = [];
-            for (const file of list) {
-                const res = await uploadsApi.uploadCloudinary(file, workspaceId);
-                const url = res?.url || res?.secureUrl || res?.secure_url;
-                if (!url) throw new Error(`Upload of ${file.name} did not return a URL.`);
-                uploaded.push({ url, type: isVideo(file) || VIDEO_URL.test(url) ? "video" : "image", name: file.name });
-            }
-            setMedia((prev) => [...prev, ...uploaded]);
-            message.success(`${uploaded.length} file${uploaded.length > 1 ? "s" : ""} uploaded`);
-        } catch (error: any) {
-            message.error(`Upload failed: ${error.message}`);
-        } finally {
-            setIsUploading(false);
-            if (fileInputRef.current) fileInputRef.current.value = "";
-        }
+        const items: MediaItem[] = accepted.map((file) => ({
+            key: nextMediaKey(),
+            file,
+            name: file.name,
+            type: mediaKindOf(file) as MediaKind,
+            localUrl: URL.createObjectURL(file),
+            status: "uploading",
+            progress: 0,
+        }));
+        setMedia((prev) => [...prev, ...items]);
+        await runWithConcurrency(items, UPLOAD_CONCURRENCY, uploadItem);
     };
+
+    const removeMedia = (key: string) => {
+        setMedia((prev) => {
+            const item = prev.find((m) => m.key === key);
+            if (item) {
+                item.controller?.abort();
+                URL.revokeObjectURL(item.localUrl);
+            }
+            return prev.filter((m) => m.key !== key);
+        });
+    };
+
+    // ---- AI ----
 
     const handleAiGenerate = async () => {
         if (!workspaceId) return;
@@ -217,92 +321,105 @@ export default function CreatePostComponent() {
                 includeHashtags: true,
             });
             if (res?.caption) setContent(res.caption);
-        } catch (error: any) {
-            message.error(`AI generation failed: ${error.message}`);
+        } catch (error) {
+            message.error(`AI generation failed: ${errorText(error, "please try again.")}`);
         } finally {
             setIsGenerating(false);
         }
     };
 
-    const buildPayload = (extra: Record<string, any>) => ({
+    // ---- Submit ----
+
+    const buildPayload = (extra: Record<string, unknown>) => ({
         workspaceId,
         baseContent: content.trim(),
-        mediaUrls: media.map((m) => m.url),
+        mediaUrls: readyMedia.map((m) => m.url as string),
         targets: selectedAccounts.map((a) => ({
             accountId: a._id,
             platform: a.platform,
             options: {
                 ...(linkUrl.trim() && a.platform === "facebook" ? { linkUrl: linkUrl.trim() } : {}),
-                ...(a.platform === "facebook" && media.some((m) => m.type === "video") ? { isVideo: true } : {}),
+                ...(a.platform === "facebook" && readyMedia.some((m) => m.type === "video") ? { isVideo: true } : {}),
             },
         })),
         ...extra,
     });
 
-    const toResult = (post: any): { postId: string; status: string; targets: PublishTargetResult[] } => ({
+    const toResult = (post: ApiPost): { postId: string; status: string; targets: PublishTargetResult[] } => ({
         postId: post?._id,
         status: post?.status,
-        targets: (post?.targets || []).map((t: any) => {
-            const id = typeof t.accountId === "object" ? t.accountId?._id : t.accountId;
+        targets: (post?.targets || []).map((t) => {
+            const id = (t.accountId && typeof t.accountId === "object" ? t.accountId._id : t.accountId) || "";
             const acc = accounts.find((a) => a._id === id);
+            const accountName = acc?.accountName || (t.accountId && typeof t.accountId === "object" ? t.accountId.accountName : "") || t.platform;
             return {
                 accountId: id,
                 platform: t.platform,
-                accountName: acc?.accountName || (typeof t.accountId === "object" ? t.accountId?.accountName : "") || t.platform,
+                accountName,
                 status: t.status,
                 externalPostUrl: t.externalPostUrl,
                 errorMessage: t.errorMessage,
+                share: t.status === "awaiting_share" ? toFacebookShareTarget(post, t, accountName) : undefined,
             };
         }),
     });
 
     const resetComposer = () => {
+        for (const m of media) URL.revokeObjectURL(m.localUrl);
         setContent("");
         setMedia([]);
         setLinkUrl("");
         setShowLink(false);
-        setScheduledTime("");
     };
 
-    const handlePublishNow = async () => {
-        if (validationError) return message.warning(validationError);
-        setSubmitting("publish");
+    const openPublishDialog = () => {
+        if (validationError) {
+            message.warning(validationError);
+            return;
+        }
+        setPublishDialogOpen(true);
+    };
+
+    const handleConfirmPublish = async (choice: PublishChoice) => {
+        if (validationError) {
+            message.warning(validationError);
+            return;
+        }
+        setSubmitting("post");
         setResult(null);
+        setScheduledNotice(null);
         try {
-            // Create first, then publish synchronously so the user gets the real outcome from Facebook.
-            const created = await postsApi.createPost(buildPayload({}));
-            const published = await publishingApi.publishNow(created._id);
+            if (choice.mode === "schedule") {
+                await postsApi.createPost(buildPayload({ scheduledAt: choice.at.toISOString() }));
+                setPublishDialogOpen(false);
+                setScheduledNotice({ at: choice.at, accounts: selectedAccounts.length });
+                message.success(`Scheduled for ${choice.at.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}`);
+                resetComposer();
+                return;
+            }
+
+            // One request: the API creates the post and publishes it, returning each platform's outcome.
+            const published = await postsApi.createPost(buildPayload({ publishNow: true }));
+            setPublishDialogOpen(false);
             const outcome = toResult(published);
             setResult(outcome);
+            const awaiting = outcome.targets.find((t) => t.share);
 
             if (outcome.status === "published") {
                 message.success("Your post is live! 🎉");
                 resetComposer();
+            } else if (outcome.status === "awaiting_share") {
+                message.info("Almost done — finish your post on Facebook.");
+                resetComposer();
+                if (awaiting?.share) setShareTarget(awaiting.share);
             } else if (outcome.status === "partially_published") {
                 message.warning("Published to some accounts. Check the details below.");
+                if (awaiting?.share) setShareTarget(awaiting.share);
             } else {
-                message.error("Publishing failed. See details below.");
+                message.error("Publishing failed. See the details below — you can retry.");
             }
-        } catch (error: any) {
-            message.error(error.message || "Publishing failed.");
-        } finally {
-            setSubmitting(null);
-        }
-    };
-
-    const handleSchedule = async () => {
-        if (validationError) return message.warning(validationError);
-        if (!scheduledTime) return message.warning("Pick a date and time to schedule the post.");
-        const when = new Date(scheduledTime);
-        if (when.getTime() <= Date.now() + 60 * 1000) return message.warning("Choose a time at least a minute in the future.");
-
-        setSubmitting("schedule");
-        try {
-            await postsApi.createPost(buildPayload({ scheduledAt: when.toISOString() }));
-            message.success(`Scheduled for ${when.toLocaleString()}`);
-            resetComposer();
-        } catch (error: any) {
-            message.error(error.message || "Scheduling failed.");
+        } catch (error) {
+            message.error(errorText(error, "Could not create the post."));
         } finally {
             setSubmitting(null);
         }
@@ -311,13 +428,14 @@ export default function CreatePostComponent() {
     const handleSaveDraft = async () => {
         if (selectedAccounts.length === 0) return message.warning("Select at least one account.");
         if (!content.trim()) return message.warning("Write something before saving a draft.");
+        if (uploadingCount > 0) return message.warning("Wait for your media to finish uploading.");
         setSubmitting("draft");
         try {
             await postsApi.createPost(buildPayload({ status: "draft" }));
             message.success("Draft saved");
             resetComposer();
-        } catch (error: any) {
-            message.error(error.message || "Could not save draft.");
+        } catch (error) {
+            message.error(errorText(error, "Could not save draft."));
         } finally {
             setSubmitting(null);
         }
@@ -332,15 +450,17 @@ export default function CreatePostComponent() {
             setResult(outcome);
             const target = outcome.targets.find((t) => t.accountId === accountId);
             if (target?.status === "published") message.success(`Published to ${target.accountName}`);
+            else if (target?.share) setShareTarget(target.share);
             else message.error(target?.errorMessage || "Retry failed.");
-        } catch (error: any) {
-            message.error(error.message || "Retry failed.");
+        } catch (error) {
+            message.error(errorText(error, "Retry failed."));
         } finally {
             setRetrying(null);
         }
     };
 
-    const busy = submitting !== null || isUploading;
+    const busy = submitting !== null;
+    const previewMedia = media.slice(0, 4);
 
     return (
         <div className="p-6 space-y-6">
@@ -349,7 +469,7 @@ export default function CreatePostComponent() {
                     <h1 className="text-2xl font-bold text-slate-800 flex items-center gap-2">
                         <PenSquare className="w-7 h-7 text-primary" /> Create New Post
                     </h1>
-                    <p className="text-slate-500 text-sm mt-1">Draft, schedule, and publish content across all your social channels</p>
+                    <p className="text-slate-500 text-sm mt-1">Write once, then publish now or schedule it for later</p>
                 </div>
                 <button
                     onClick={handleAiGenerate}
@@ -360,6 +480,31 @@ export default function CreatePostComponent() {
                     {isGenerating ? "Generating..." : "Generate with AI"}
                 </button>
             </div>
+
+            {/* Scheduled confirmation */}
+            {scheduledNotice && (
+                <div className="card p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border border-emerald-200 bg-emerald-50/60" role="status" aria-live="polite">
+                    <div className="flex items-start gap-3">
+                        <CalendarClock className="w-5 h-5 mt-0.5 text-emerald-600 shrink-0" />
+                        <div>
+                            <p className="text-sm font-semibold text-slate-800">
+                                Scheduled for {scheduledNotice.at.toLocaleString(undefined, { dateStyle: "full", timeStyle: "short" })}
+                            </p>
+                            <p className="text-xs text-slate-600 mt-0.5">
+                                It will be published automatically to {scheduledNotice.accounts} account{scheduledNotice.accounts === 1 ? "" : "s"}. You can edit or cancel it from Posts.
+                            </p>
+                        </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                        <Link href="/user/posts" className="btn px-3 py-1.5 rounded-lg bg-white border border-emerald-200 text-emerald-700 text-xs font-semibold hover:bg-emerald-50">
+                            View scheduled posts
+                        </Link>
+                        <button onClick={() => setScheduledNotice(null)} className="btn p-1 rounded-lg text-slate-400 hover:bg-slate-100" aria-label="Dismiss">
+                            <X className="w-4 h-4" />
+                        </button>
+                    </div>
+                </div>
+            )}
 
             {/* Publish outcome */}
             {result && (
@@ -374,6 +519,29 @@ export default function CreatePostComponent() {
                         const Meta = PLATFORM_META[t.platform];
                         const Icon = Meta?.icon || Globe;
                         const ok = t.status === "published";
+                        if (t.share) {
+                            const share = t.share;
+                            return (
+                                <div
+                                    key={t.accountId}
+                                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-xl border border-blue-200 bg-blue-50/60"
+                                >
+                                    <div className="flex items-start gap-3 min-w-0">
+                                        <Icon className="w-5 h-5 mt-0.5 shrink-0 text-blue-600" />
+                                        <div className="min-w-0">
+                                            <p className="text-sm font-semibold text-slate-800 truncate">{t.accountName} · Ready to share</p>
+                                            <p className="text-xs text-slate-600 mt-0.5">Finish it in Facebook — your caption and media are prepared.</p>
+                                        </div>
+                                    </div>
+                                    <button
+                                        onClick={() => setShareTarget(share)}
+                                        className="btn flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1877F2] hover:bg-[#166FE5] text-white text-xs font-semibold shrink-0"
+                                    >
+                                        <FaFacebook className="w-3.5 h-3.5" /> Share on Facebook
+                                    </button>
+                                </div>
+                            );
+                        }
                         return (
                             <div
                                 key={t.accountId}
@@ -399,7 +567,7 @@ export default function CreatePostComponent() {
                                             View on {Meta?.label || t.platform} <ExternalLink className="w-3.5 h-3.5" />
                                         </a>
                                     )}
-                                    {!ok && /reconnect/i.test(t.errorMessage || "") && (
+                                    {!ok && /reconnect|connect your personal/i.test(t.errorMessage || "") && (
                                         <Link
                                             href="/user/connected-accounts"
                                             className="btn px-3 py-1.5 rounded-lg bg-white border border-rose-200 text-rose-700 text-xs font-semibold hover:bg-rose-50"
@@ -441,7 +609,7 @@ export default function CreatePostComponent() {
                             <div className="rounded-xl border border-dashed border-slate-300 p-5 text-center space-y-2">
                                 <FaFacebook className="w-7 h-7 mx-auto text-blue-600" />
                                 <p className="text-sm font-semibold text-slate-700">No connected accounts yet</p>
-                                <p className="text-xs text-slate-500">Connect your Facebook Page to start publishing.</p>
+                                <p className="text-xs text-slate-500">Connect your Facebook account to start posting.</p>
                                 <Link
                                     href="/user/connected-accounts"
                                     className="btn inline-flex items-center gap-1.5 mt-1 px-4 py-2 rounded-xl bg-primary text-white text-xs font-semibold"
@@ -472,6 +640,11 @@ export default function CreatePostComponent() {
                                         >
                                             {blocked ? <AlertTriangle className="w-4 h-4" /> : <Icon className="w-4 h-4" />}
                                             <span className="max-w-[160px] truncate">{a.accountName}</span>
+                                            {a.platform === "facebook" && (
+                                                <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${isSelected ? "bg-white/20" : "bg-slate-200 text-slate-500"}`}>
+                                                    {isAssistedAccount(a) ? "Main account" : "Page"}
+                                                </span>
+                                            )}
                                             {isSelected && !blocked && <CheckCircle2 className="w-3.5 h-3.5" />}
                                         </button>
                                     );
@@ -488,12 +661,28 @@ export default function CreatePostComponent() {
                     </div>
 
                     {/* Content Input */}
-                    <div className="card p-6 space-y-4">
+                    <div
+                        className={`card p-6 space-y-4 transition-colors ${isDragging ? "ring-2 ring-primary/40 bg-primary/5" : ""}`}
+                        onDragOver={(e) => {
+                            if (Array.from(e.dataTransfer.types).includes("Files")) {
+                                e.preventDefault();
+                                setIsDragging(true);
+                            }
+                        }}
+                        onDragLeave={(e) => {
+                            if (!e.currentTarget.contains(e.relatedTarget as Node)) setIsDragging(false);
+                        }}
+                        onDrop={(e) => {
+                            e.preventDefault();
+                            setIsDragging(false);
+                            addFiles(e.dataTransfer.files);
+                        }}
+                    >
                         <div className="flex items-center justify-between">
                             <label htmlFor="post-content" className="text-sm font-semibold text-slate-700">Post Content</label>
                             <span className={`text-xs ${overLimit ? "text-rose-600 font-semibold" : "text-slate-400"}`}>
                                 {content.length.toLocaleString()} / {charLimit.toLocaleString()}
-                                {limitingPlatform && selectedAccounts.length > 1 ? ` (${PLATFORM_META[limitingPlatform.platform].label} limit)` : ""}
+                                {limitingPlatform && selectedAccounts.length > 1 ? ` (${PLATFORM_LIMITS[limitingPlatform].label} limit)` : ""}
                             </span>
                         </div>
                         <textarea
@@ -505,25 +694,48 @@ export default function CreatePostComponent() {
                             className={`w-full p-4 rounded-xl border focus:outline-none focus:ring-2 focus:ring-primary/20 text-slate-800 text-sm placeholder:text-slate-400 resize-y ${overLimit ? "border-rose-300" : "border-slate-200 focus:border-primary"}`}
                         />
 
-                        {/* Media previews */}
+                        {/* Media previews with upload state */}
                         {media.length > 0 && (
                             <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
-                                {media.map((m, i) => (
-                                    <div key={m.url} className="relative aspect-square rounded-lg overflow-hidden border border-slate-200 bg-slate-100 group">
+                                {media.map((m) => (
+                                    <div
+                                        key={m.key}
+                                        className={`relative aspect-square rounded-lg overflow-hidden border bg-slate-100 ${m.status === "error" ? "border-rose-300" : "border-slate-200"}`}
+                                    >
                                         {m.type === "video" ? (
-                                            <div className="w-full h-full flex flex-col items-center justify-center text-slate-500 gap-1">
-                                                <Film className="w-6 h-6" />
-                                                <span className="text-[10px] px-1 truncate max-w-full">{m.name}</span>
-                                            </div>
+                                            <video src={m.localUrl} muted playsInline preload="metadata" className="w-full h-full object-cover" />
                                         ) : (
                                             // eslint-disable-next-line @next/next/no-img-element
-                                            <img src={m.url} alt={m.name} className="w-full h-full object-cover" />
+                                            <img src={m.localUrl} alt={m.name} className="w-full h-full object-cover" />
+                                        )}
+                                        {m.type === "video" && m.status === "done" && (
+                                            <span className="absolute bottom-1 left-1 p-0.5 rounded bg-black/60 text-white"><Film className="w-3 h-3" /></span>
+                                        )}
+                                        {m.status === "uploading" && (
+                                            <div className="absolute inset-0 bg-white/70 flex flex-col items-center justify-center gap-1">
+                                                <Progress type="circle" percent={m.progress} size={40} />
+                                                <span className="text-[10px] text-slate-600">Uploading</span>
+                                            </div>
+                                        )}
+                                        {m.status === "error" && (
+                                            <div className="absolute inset-0 bg-rose-50/90 flex flex-col items-center justify-center gap-1 p-1 text-center" title={m.error}>
+                                                <AlertTriangle className="w-4 h-4 text-rose-600" />
+                                                <span className="text-[10px] text-rose-700 line-clamp-2">{m.error}</span>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => uploadItem(m)}
+                                                    className="btn inline-flex items-center gap-1 text-[10px] font-semibold text-rose-700 underline"
+                                                >
+                                                    <RotateCcw className="w-3 h-3" /> Retry
+                                                </button>
+                                            </div>
                                         )}
                                         <button
                                             type="button"
-                                            onClick={() => setMedia((prev) => prev.filter((_, idx) => idx !== i))}
-                                            className="absolute top-1 right-1 p-1 rounded-full bg-black/60 text-white opacity-90 hover:opacity-100"
-                                            aria-label={`Remove ${m.name}`}
+                                            onClick={() => removeMedia(m.key)}
+                                            disabled={busy}
+                                            className="absolute top-1 right-1 p-1 rounded-full bg-black/60 text-white opacity-90 hover:opacity-100 disabled:opacity-40"
+                                            aria-label={m.status === "uploading" ? `Cancel upload of ${m.name}` : `Remove ${m.name}`}
                                         >
                                             <X className="w-3 h-3" />
                                         </button>
@@ -558,19 +770,19 @@ export default function CreatePostComponent() {
                                 <input
                                     ref={fileInputRef}
                                     type="file"
-                                    accept="image/*,video/*"
+                                    accept={ACCEPT_ATTRIBUTE}
                                     multiple
                                     hidden
-                                    onChange={(e) => handleFiles(e.target.files)}
+                                    onChange={(e) => addFiles(e.target.files)}
                                 />
                                 <button
                                     type="button"
                                     onClick={() => fileInputRef.current?.click()}
-                                    disabled={isUploading || !workspaceId}
+                                    disabled={!workspaceId || busy}
                                     className="btn flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-100 text-slate-600 hover:bg-slate-200 text-xs font-medium transition cursor-pointer disabled:opacity-60"
                                 >
-                                    {isUploading ? <Spin size="small" /> : <ImageIcon className="w-4 h-4 text-slate-500" />}
-                                    {isUploading ? "Uploading..." : "Add Media"}
+                                    {uploadingCount > 0 ? <Spin size="small" /> : <ImageIcon className="w-4 h-4 text-slate-500" />}
+                                    {uploadingCount > 0 ? `Uploading ${uploadingCount}…` : "Add Media"}
                                 </button>
                                 {!showLink && (
                                     <button
@@ -583,21 +795,11 @@ export default function CreatePostComponent() {
                                     </button>
                                 )}
                             </div>
-                            <div className="flex items-center gap-2">
-                                <Clock className="w-4 h-4 text-slate-400" />
-                                <input
-                                    type="datetime-local"
-                                    value={scheduledTime}
-                                    min={toLocalInputMin()}
-                                    onChange={(e) => setScheduledTime(e.target.value)}
-                                    aria-label="Schedule date and time"
-                                    className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs text-slate-600 focus:outline-none focus:border-primary"
-                                />
-                            </div>
+                            <span className="text-[11px] text-slate-400">Photos & videos up to 100 MB · drag & drop supported</span>
                         </div>
                     </div>
 
-                    {validationError && (selectedAccounts.length > 0 || content.length > 0) && (
+                    {validationError && (selectedAccounts.length > 0 || content.length > 0 || media.length > 0) && (
                         <p className="text-xs text-amber-700 flex items-center gap-1.5">
                             <AlertTriangle className="w-3.5 h-3.5" /> {validationError}
                         </p>
@@ -607,28 +809,20 @@ export default function CreatePostComponent() {
                     <div className="flex flex-wrap items-center justify-end gap-3">
                         <button
                             onClick={handleSaveDraft}
-                            disabled={busy}
+                            disabled={busy || uploadingCount > 0}
                             className="btn flex items-center gap-2 px-4 py-2.5 rounded-xl text-slate-600 font-medium text-sm hover:bg-slate-100 transition cursor-pointer disabled:opacity-50"
                         >
                             <Save className="w-4 h-4" />
                             {submitting === "draft" ? "Saving..." : "Save Draft"}
                         </button>
                         <button
-                            onClick={handleSchedule}
-                            disabled={busy || !scheduledTime}
-                            title={!scheduledTime ? "Pick a date and time first" : undefined}
-                            className="btn flex items-center gap-2 px-5 py-2.5 rounded-xl border border-slate-200 bg-white text-slate-700 font-medium text-sm hover:bg-slate-50 transition cursor-pointer disabled:opacity-50"
-                        >
-                            <Clock className="w-4 h-4 text-slate-500" />
-                            {submitting === "schedule" ? "Scheduling..." : "Schedule"}
-                        </button>
-                        <button
-                            onClick={handlePublishNow}
+                            onClick={openPublishDialog}
                             disabled={busy || !!validationError}
+                            title={validationError || undefined}
                             className="btn flex items-center gap-2 px-6 py-2.5 rounded-xl bg-primary text-white font-medium text-sm hover:bg-primary/90 transition cursor-pointer disabled:opacity-50"
                         >
-                            {submitting === "publish" ? <Spin size="small" /> : <Send className="w-4 h-4" />}
-                            {submitting === "publish" ? "Publishing..." : "Publish Now"}
+                            <Send className="w-4 h-4" />
+                            Post
                         </button>
                     </div>
                 </div>
@@ -648,32 +842,30 @@ export default function CreatePostComponent() {
                                 <div className="flex items-center gap-3">
                                     {previewAccount?.profilePictureUrl ? (
                                         // eslint-disable-next-line @next/next/no-img-element
-                                        <img src={previewAccount.profilePictureUrl} alt="" className="w-9 h-9 rounded-full object-cover" />
+                                        <img src={previewAccount.profilePictureUrl} alt="" referrerPolicy="no-referrer" className="w-9 h-9 rounded-full object-cover" />
                                     ) : (
                                         <div className="w-9 h-9 rounded-full bg-primary/20 text-primary flex items-center justify-center font-bold text-sm">
                                             {(previewAccount?.accountName || "Y").charAt(0).toUpperCase()}
                                         </div>
                                     )}
                                     <div>
-                                        <h4 className="text-sm font-bold text-slate-800">{previewAccount?.accountName || "Your Page"}</h4>
-                                        <p className="text-xs text-slate-400">{scheduledTime ? new Date(scheduledTime).toLocaleString() : "Just now"} · 🌐</p>
+                                        <h4 className="text-sm font-bold text-slate-800">{previewAccount?.accountName || "Your account"}</h4>
+                                        <p className="text-xs text-slate-400">Just now · 🌐</p>
                                     </div>
                                 </div>
                                 <p className="text-sm text-slate-700 whitespace-pre-wrap leading-relaxed min-h-[60px] break-words">
                                     {content || "Your post content preview will appear here..."}
                                 </p>
-                                {media.length > 0 && media[0].type === "image" && (
-                                    <div className={`grid gap-1 ${media.length > 1 ? "grid-cols-2" : "grid-cols-1"}`}>
-                                        {media.slice(0, 4).map((m) => (
+                                {previewMedia.length > 0 && previewMedia[0].type === "image" && (
+                                    <div className={`grid gap-1 ${previewMedia.length > 1 ? "grid-cols-2" : "grid-cols-1"}`}>
+                                        {previewMedia.map((m) => (
                                             // eslint-disable-next-line @next/next/no-img-element
-                                            <img key={m.url} src={m.url} alt="" className="w-full aspect-video object-cover rounded-md" />
+                                            <img key={m.key} src={m.localUrl} alt="" className="w-full aspect-video object-cover rounded-md" />
                                         ))}
                                     </div>
                                 )}
-                                {media.length > 0 && media[0].type === "video" && (
-                                    <div className="aspect-video rounded-md bg-slate-200 flex items-center justify-center text-slate-500">
-                                        <Film className="w-8 h-8" />
-                                    </div>
+                                {previewMedia.length > 0 && previewMedia[0].type === "video" && (
+                                    <video src={previewMedia[0].localUrl} controls muted playsInline preload="metadata" className="w-full aspect-video rounded-md bg-black" />
                                 )}
                                 {linkUrl && media.length === 0 && (
                                     <div className="rounded-md border border-slate-200 bg-white p-2 text-xs text-slate-500 truncate">
@@ -688,12 +880,30 @@ export default function CreatePostComponent() {
                                 <p className="font-semibold flex items-center gap-1.5"><FaFacebook className="w-4 h-4" /> Facebook tips</p>
                                 <p>• Up to 10 photos, or one video per post.</p>
                                 <p>• Links show a preview card when no media is attached.</p>
-                                <p>• Media must be publicly reachable — uploads here are handled for you.</p>
+                                {hasAssisted && <p>• Facebook requires you to confirm posts to personal accounts — we prepare everything for a one-click share.</p>}
                             </div>
                         )}
                     </div>
                 </div>
             </div>
+
+            <PublishDialog
+                open={publishDialogOpen}
+                submitting={submitting === "post"}
+                accountCount={selectedAccounts.length}
+                hasAssistedTargets={hasAssisted}
+                onCancel={() => setPublishDialogOpen(false)}
+                onConfirm={handleConfirmPublish}
+            />
+
+            <FacebookShareDialog
+                target={shareTarget}
+                onClose={() => setShareTarget(null)}
+                onShared={(updated) => {
+                    setShareTarget(null);
+                    setResult(toResult(updated as ApiPost));
+                }}
+            />
         </div>
     );
 }

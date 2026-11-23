@@ -41,6 +41,7 @@ describe('FacebookProvider', () => {
           'pages_messaging',
         ]),
       fetchManagedPages: jest.fn().mockResolvedValue([page('PAGE_1', ['CREATE_CONTENT', 'MODERATE'])]),
+      fetchUserProfile: jest.fn().mockResolvedValue({ id: 'USER_1', name: 'Jane Doe', pictureUrl: 'https://img/jane.jpg' }),
     };
     client = {
       getPageDetails: jest.fn(),
@@ -57,39 +58,78 @@ describe('FacebookProvider', () => {
   });
 
   describe('exchangeCode (connect Facebook)', () => {
-    it('returns a non-expiring Page token, the user token for refresh, and granted scopes', async () => {
+    it('connects the main Facebook account as the primary connection', async () => {
       const result = await provider.exchangeCode('code');
 
-      expect(result.accessToken).toBe('token-PAGE_1');
-      expect(result.refreshToken).toBe('long');
-      expect(result.tokenExpiresAt).toBeNull();
-      expect(result.scopes).toContain('pages_manage_posts');
-      expect(result.metadata).toMatchObject({ pageId: 'PAGE_1', missingMessagingPermissions: [] });
+      expect(result.accessToken).toBe('long');
+      expect(result.tokenExpiresAt).toBeInstanceOf(Date); // user tokens expire (~60 days)
+      expect(result.profile).toEqual({ platformAccountId: 'USER_1', accountName: 'Jane Doe', profilePictureUrl: 'https://img/jane.jpg' });
+      expect(result.metadata).toMatchObject({
+        connectionType: 'profile',
+        canPublish: false,
+        facebookUser: { id: 'USER_1', name: 'Jane Doe' },
+        connectedPageIds: ['PAGE_1'],
+      });
     });
 
-    it('refuses to connect when the user declined the publishing permission', async () => {
-      oauth.fetchGrantedPermissions.mockResolvedValue(['public_profile', 'pages_show_list', 'pages_read_engagement']);
-
-      await expect(provider.exchangeCode('code')).rejects.toThrow(/pages_manage_posts/);
-      expect(oauth.fetchManagedPages).not.toHaveBeenCalled();
-    });
-
-    it('still connects but records missing messaging permissions', async () => {
-      oauth.fetchGrantedPermissions.mockResolvedValue(['pages_show_list', 'pages_read_engagement', 'pages_manage_posts']);
+    it('also connects each shared Page with its own non-expiring Page token', async () => {
+      oauth.fetchManagedPages.mockResolvedValue([page('PAGE_1', ['CREATE_CONTENT']), page('PAGE_2')]);
 
       const result = await provider.exchangeCode('code');
-      expect(result.metadata?.missingMessagingPermissions).toEqual(['pages_messaging', 'pages_manage_metadata']);
+
+      expect(result.additionalAccounts).toHaveLength(2);
+      expect(result.additionalAccounts?.[0]).toMatchObject({
+        accessToken: 'token-PAGE_1',
+        refreshToken: 'long',
+        tokenExpiresAt: null,
+        profile: { platformAccountId: 'PAGE_1', accountName: 'Page PAGE_1' },
+        metadata: { connectionType: 'page', canPublish: true, pageId: 'PAGE_1', missingMessagingPermissions: [] },
+      });
+      expect(result.additionalAccounts?.[1].profile?.platformAccountId).toBe('PAGE_2');
     });
 
-    it('prefers a Page where the user can create content', async () => {
+    it('skips Pages the person cannot post to, but lists them', async () => {
       oauth.fetchManagedPages.mockResolvedValue([page('ANALYST_ONLY', ['ANALYZE']), page('EDITOR', ['CREATE_CONTENT'])]);
       const result = await provider.exchangeCode('code');
-      expect(result.metadata?.pageId).toBe('EDITOR');
+      expect(result.additionalAccounts?.map((a) => a.profile?.platformAccountId)).toEqual(['EDITOR']);
+      expect(result.metadata?.discoveredPages).toEqual([
+        expect.objectContaining({ id: 'ANALYST_ONLY', connected: false }),
+        expect.objectContaining({ id: 'EDITOR', connected: true }),
+      ]);
     });
 
-    it('explains clearly when no Page was shared', async () => {
+    it('connects only the main account when Page publishing permission was declined', async () => {
+      oauth.fetchGrantedPermissions.mockResolvedValue(['public_profile', 'pages_show_list', 'pages_read_engagement']);
+      const result = await provider.exchangeCode('code');
+      expect(result.profile?.platformAccountId).toBe('USER_1');
+      expect(result.additionalAccounts).toEqual([]);
+      expect(result.metadata?.missingPublishPermissions).toEqual(['pages_manage_posts']);
+    });
+
+    it('connects only the main account when no Page was shared', async () => {
       oauth.fetchManagedPages.mockResolvedValue([]);
-      await expect(provider.exchangeCode('code')).rejects.toThrow(/No Facebook Pages/);
+      const result = await provider.exchangeCode('code');
+      expect(result.profile?.platformAccountId).toBe('USER_1');
+      expect(result.additionalAccounts).toEqual([]);
+      expect(result.metadata).toMatchObject({ connectionType: 'profile', missingPublishPermissions: [] });
+    });
+
+    it('still connects the main account when Pages cannot be listed', async () => {
+      oauth.fetchManagedPages.mockRejectedValue(new Error('(#200) pages_show_list not granted'));
+      const result = await provider.exchangeCode('code');
+      expect(result.profile?.platformAccountId).toBe('USER_1');
+      expect(result.additionalAccounts).toEqual([]);
+    });
+
+    it('records missing messaging permissions on connected Pages', async () => {
+      oauth.fetchGrantedPermissions.mockResolvedValue(['pages_show_list', 'pages_read_engagement', 'pages_manage_posts']);
+      const result = await provider.exchangeCode('code');
+      expect(result.additionalAccounts?.[0].metadata?.missingMessagingPermissions).toEqual(['pages_messaging', 'pages_manage_metadata']);
+    });
+
+    it('fails clearly when the Facebook account cannot be read', async () => {
+      oauth.fetchUserProfile.mockResolvedValue(null);
+      await expect(provider.exchangeCode('code')).rejects.toThrow(/Could not read your Facebook account/);
     });
   });
 
@@ -99,6 +139,20 @@ describe('FacebookProvider', () => {
       const result = await provider.refreshToken('long', { platformAccountId: 'PAGE_1' });
       expect(result.accessToken).toBe('token-PAGE_1');
       expect(result.tokenExpiresAt).toBeNull();
+      expect(result.metadata).toEqual({ facebookUser: { id: 'USER_1', name: 'Jane Doe', pictureUrl: 'https://img/jane.jpg' } });
+    });
+
+    it('refreshes a personal-account connection without needing a Page', async () => {
+      oauth.fetchManagedPages.mockResolvedValue([]);
+      const result = await provider.refreshToken('long', { platformAccountId: 'USER_1' });
+      expect(result.accessToken).toBe('long');
+      expect(result.metadata).toMatchObject({ facebookUser: { id: 'USER_1' }, discoveredPages: [] });
+    });
+
+    it('does not overwrite stored metadata when the profile cannot be read', async () => {
+      oauth.fetchUserProfile.mockResolvedValue(null);
+      const result = await provider.refreshToken('long', { platformAccountId: 'PAGE_1' });
+      expect(result.metadata).toBeUndefined();
     });
 
     it('fails when the connected Page is no longer accessible', async () => {
@@ -122,6 +176,22 @@ describe('FacebookProvider', () => {
   });
 
   describe('publishPost', () => {
+    it('never calls Facebook for a personal-account connection and explains why', async () => {
+      const res = await provider.publishPost(
+        { ...account, platformAccountId: 'USER_1', metadata: { connectionType: 'profile' } },
+        { content: 'Hello' },
+      );
+      expect(res.success).toBe(false);
+      expect(res.errorMessage).toMatch(/personal profiles/);
+      expect(client.publishFeed).not.toHaveBeenCalled();
+    });
+
+    it('skips webhook subscription for a personal-account connection', async () => {
+      const res = await provider.onAccountConnected({ ...account, metadata: { connectionType: 'profile' } });
+      expect(res.metadata).toEqual({});
+      expect(client.subscribePageToWebhooks).not.toHaveBeenCalled();
+    });
+
     it('publishes a text + link post to the Page feed and returns the permalink', async () => {
       const res = await provider.publishPost(account, { content: 'Hello', linkUrl: 'https://x.io' });
 

@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useState, useCallback, Suspense } from "react";
+import { useEffect, useState, useCallback, useRef, Suspense } from "react";
 import { useSearchParams, useRouter, usePathname } from "next/navigation";
-import { Modal, Switch, Input, App, Popconfirm, Tooltip, Tag, Spin } from "antd";
+import { Modal, Switch, Input, App, Popconfirm, Tag, Spin } from "antd";
 import {
     Share2,
     CheckCircle2,
@@ -20,6 +20,19 @@ import {
 } from "lucide-react";
 import { FaTwitter, FaLinkedin, FaFacebook, FaInstagram, FaYoutube, FaTiktok, FaPinterest, FaThreads, FaWhatsapp } from "react-icons/fa6";
 import { socialAccountsApi, workspacesApi, getActiveWorkspaceId } from "@/lib/api";
+import { connectedMessage, openCenteredPopup, listenForOAuthResult, type OAuthResult } from "@/lib/oauth-popup";
+
+const PLATFORM_LABELS: Record<string, string> = {
+    facebook: "Facebook",
+    instagram: "Instagram",
+    threads: "Threads",
+    whatsapp: "WhatsApp",
+    x: "X",
+    linkedin: "LinkedIn",
+    youtube: "YouTube",
+    tiktok: "TikTok",
+};
+const platformLabel = (p?: string | null) => (p && PLATFORM_LABELS[p]) || (p ? p.toUpperCase() : "Account");
 
 export interface SocialAccountCard {
     id: string; // Database ID or platform key
@@ -41,7 +54,57 @@ export interface SocialAccountCard {
     status: 'active' | 'expired' | 'revoked' | 'error' | 'needs_reauth' | 'disconnected';
     lastError?: string;
     needsReconnect?: boolean;
+    avatarUrl?: string;
     metadata?: Record<string, any>;
+    /** Facebook: Pages connected together with the main account (each is its own connection). */
+    facebookPages?: FacebookPageConnection[];
+}
+
+interface FacebookPageConnection {
+    dbId: string;
+    name: string;
+    avatarUrl?: string;
+    status: string;
+}
+
+interface FacebookUserIdentity {
+    id: string;
+    name: string;
+    pictureUrl?: string;
+}
+
+/** Personal profile that authorized a Facebook connection (display only — Meta never allows publishing to profiles). */
+function getFacebookUser(acc?: SocialAccountCard | null): FacebookUserIdentity | null {
+    const user = acc?.platform === "facebook" ? acc.metadata?.facebookUser : null;
+    return user && typeof user.name === "string" ? user : null;
+}
+
+/** The person's own (main) Facebook account connection, as opposed to a Page connection. */
+function isFacebookProfileOnly(acc?: SocialAccountCard | null): boolean {
+    return acc?.platform === "facebook" && acc.metadata?.connectionType === "profile";
+}
+
+function Avatar({ src, name, size = "md" }: { src?: string; name: string; size?: "sm" | "md" }) {
+    const [failed, setFailed] = useState(false);
+    const dims = size === "sm" ? "w-5 h-5 text-[9px]" : "w-9 h-9 text-xs";
+    const initials = name.split(/\s+/).filter(Boolean).slice(0, 2).map((p) => p[0]?.toUpperCase()).join("") || "?";
+    if (src && !failed) {
+        return (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+                src={src}
+                alt=""
+                referrerPolicy="no-referrer"
+                onError={() => setFailed(true)}
+                className={`${dims} rounded-full object-cover ring-1 ring-zinc-200 dark:ring-zinc-700 shrink-0`}
+            />
+        );
+    }
+    return (
+        <span className={`${dims} rounded-full bg-zinc-200 dark:bg-zinc-700 text-zinc-600 dark:text-zinc-200 font-semibold flex items-center justify-center shrink-0`}>
+            {initials}
+        </span>
+    );
 }
 
 const RECONNECT_STATUSES = ['needs_reauth', 'expired', 'error', 'revoked'];
@@ -50,7 +113,7 @@ const DEFAULT_PLATFORMS: SocialAccountCard[] = [
     {
         id: "facebook",
         platform: "facebook",
-        name: "Facebook Page",
+        name: "Facebook",
         handle: "Not connected",
         connected: false,
         icon: FaFacebook,
@@ -247,14 +310,27 @@ function ConnectedAccountsInner() {
                     const matches = liveAccounts.filter(
                         (a) => a.platform?.toLowerCase() === template.platform.toLowerCase()
                     );
+                    // Facebook: the card is the person's main account; Pages connected with it are listed under it.
+                    const isFbPage = (a: { metadata?: { connectionType?: string } }) =>
+                        template.platform === "facebook" && a.metadata?.connectionType !== "profile";
+                    const primaryCandidates = template.platform === "facebook" && matches.some((a) => !isFbPage(a))
+                        ? matches.filter((a) => !isFbPage(a))
+                        : matches;
                     // Prefer a healthy connection when several exist for the platform.
-                    const match = matches.find((a) => a.status === "active") || matches[0];
+                    const match = primaryCandidates.find((a) => a.status === "active") || primaryCandidates[0];
+                    const facebookPages: FacebookPageConnection[] = template.platform === "facebook"
+                        ? matches
+                            .filter((a) => isFbPage(a) && a._id !== match?._id)
+                            .map((a) => ({ dbId: a._id, name: a.accountName, avatarUrl: a.profilePictureUrl, status: a.status }))
+                        : [];
 
                     if (match) {
                         return {
                             ...template,
                             dbId: match._id,
-                            handle: match.username ? `@${match.username}` : match.accountName,
+                            handle: match.username
+                                ? `@${match.username}`
+                                : (template.platform === "facebook" && match.metadata?.facebookUser?.name) || match.accountName,
                             connected: match.status === "active",
                             followers: match.followersCount ? `${match.followersCount.toLocaleString()}` : "0",
                             postsCount: match.postsCount || 0,
@@ -268,7 +344,9 @@ function ConnectedAccountsInner() {
                             date: `Connected ${new Date(match.createdAt || Date.now()).toLocaleDateString('en-US', { month: 'short', year: 'numeric' })}`,
                             lastError: match.lastError,
                             needsReconnect: RECONNECT_STATUSES.includes(match.status),
+                            avatarUrl: match.profilePictureUrl,
                             metadata: match.metadata,
+                            facebookPages,
                         };
                     }
                     return template;
@@ -289,9 +367,18 @@ function ConnectedAccountsInner() {
         const errorMsg = searchParams.get("message");
 
         if (status === "success" && platform) {
-            const label = platform === "facebook" ? "Facebook Page" : platform.toUpperCase();
-            message.success(`${label} connected successfully! You can now publish to it.`);
+            message.success({
+                content: connectedMessage(
+                    platformLabel(platform),
+                    searchParams.get("accountName") || undefined,
+                    searchParams.get("connectionType") || undefined,
+                    Number(searchParams.get("pagesConnected") || 0),
+                ),
+                duration: 6,
+            });
             loadAccounts();
+        } else if (status === "cancelled") {
+            message.info("Connection cancelled. No changes were made.");
         } else if (status === "error" && errorMsg) {
             message.error({ content: `Connection failed: ${errorMsg}`, duration: 8 });
         }
@@ -311,25 +398,93 @@ function ConnectedAccountsInner() {
         setConnectModalAccount(acc);
     };
 
-    // Initiate Real OAuth redirect
+    // Popup OAuth session: listener for the current attempt + watcher for the popup being closed.
+    const oauthSessionRef = useRef<{ unsubscribe: () => void; watcher?: number; popup?: Window } | null>(null);
+    const [awaitingPopup, setAwaitingPopup] = useState(false);
+
+    const endOAuthSession = useCallback(() => {
+        const session = oauthSessionRef.current;
+        if (!session) return;
+        session.unsubscribe();
+        if (session.watcher) window.clearInterval(session.watcher);
+        oauthSessionRef.current = null;
+        setAwaitingPopup(false);
+    }, []);
+
+    useEffect(() => endOAuthSession, [endOAuthSession]);
+
+    const handleOAuthResult = useCallback((result: OAuthResult) => {
+        endOAuthSession();
+        setIsConnecting(false);
+        const label = platformLabel(result.platform);
+
+        if (result.status === "success") {
+            setConnectModalAccount(null);
+            message.success({
+                content: connectedMessage(label, result.accountName, result.connectionType, result.pagesConnected || 0),
+                duration: 6,
+            });
+            loadAccounts();
+        } else if (result.status === "cancelled") {
+            message.info("Connection cancelled. No changes were made.");
+        } else {
+            message.error({ content: `Connection failed: ${result.message || "Please try again."}`, duration: 8 });
+        }
+    }, [endOAuthSession, loadAccounts, message]);
+
+    // Start OAuth: compact popup when allowed, full-page redirect as a fallback.
     const handleConfirmConnect = async () => {
         if (!connectModalAccount) return;
+        const platform = connectModalAccount.platform;
+        endOAuthSession();
         setIsConnecting(true);
+
+        // Must open synchronously inside the click handler, before any await, or browsers block it.
+        const popup = openCenteredPopup("creator-stack-oauth");
 
         try {
             const wsId = await getOrFetchWorkspaceId();
-            const frontendUrl = typeof window !== 'undefined' ? window.location.origin : undefined;
-            const data = await socialAccountsApi.getOAuthUrl(connectModalAccount.platform, wsId, undefined, frontendUrl);
-            if (data?.authUrl) {
-                message.loading(`Redirecting to ${connectModalAccount.name} OAuth...`, 1.5);
+            const frontendUrl = typeof window !== "undefined" ? window.location.origin : undefined;
+            const data = await socialAccountsApi.getOAuthUrl(platform, wsId, undefined, frontendUrl, popup ? "popup" : "page");
+            if (!data?.authUrl) throw new Error("No authorization URL returned by server.");
+
+            if (!popup) {
+                // Popup blocked: classic full-page redirect; the result comes back via URL params.
+                message.loading(`Redirecting to ${platformLabel(platform)}…`, 1.5);
                 window.location.href = data.authUrl;
-            } else {
-                throw new Error("No authorization URL returned by server.");
+                return;
             }
+            if (popup.closed) {
+                // User closed the window while we were preparing the URL.
+                setIsConnecting(false);
+                return;
+            }
+
+            const unsubscribe = listenForOAuthResult(handleOAuthResult);
+            popup.location.href = data.authUrl;
+            popup.focus();
+
+            // Re-enable the button when the window is closed without finishing. The listener stays
+            // active: some providers isolate the popup (COOP), which makes `closed` read true early.
+            const watcher = window.setInterval(() => {
+                if (popup.closed) {
+                    window.clearInterval(watcher);
+                    setIsConnecting(false);
+                    setAwaitingPopup(false);
+                }
+            }, 600);
+            oauthSessionRef.current = { unsubscribe, watcher, popup };
+            setAwaitingPopup(true);
         } catch (error: any) {
+            popup?.close();
             message.error(`OAuth initialization failed: ${error.message}`);
             setIsConnecting(false);
         }
+    };
+
+    const handleFocusPopup = () => {
+        const popup = oauthSessionRef.current?.popup;
+        if (popup && !popup.closed) popup.focus();
     };
 
     // Toggle setting in Manage modal
@@ -370,6 +525,20 @@ function ConnectedAccountsInner() {
             message.error(`Token refresh failed: ${error.message}`);
         } finally {
             setIsRefreshingToken(false);
+        }
+    };
+
+    // Disconnect one Facebook Page (the main Facebook account stays connected)
+    const handleDisconnectPage = async (page: FacebookPageConnection) => {
+        try {
+            await socialAccountsApi.disconnectAccount(page.dbId);
+            message.info(`${page.name} disconnected`);
+            setManageModalAccount((prev) =>
+                prev ? { ...prev, facebookPages: (prev.facebookPages || []).filter((p) => p.dbId !== page.dbId) } : prev,
+            );
+            loadAccounts();
+        } catch (error: any) {
+            message.error(`Failed to disconnect ${page.name}: ${error.message}`);
         }
     };
 
@@ -564,14 +733,42 @@ function ConnectedAccountsInner() {
                                     <p className="text-xs text-zinc-500 dark:text-zinc-400 font-mono mt-0.5 truncate">
                                         {account.handle}
                                     </p>
+                                    {account.connected && account.platform === "facebook" && (() => {
+                                        // Facebook connects the person's own account: show who is connected, nothing else.
+                                        const fbUser = getFacebookUser(account);
+                                        if (!fbUser) return null;
+                                        const pageCount = account.facebookPages?.length || 0;
+                                        return (
+                                            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                                                <span className="inline-flex items-center gap-1.5 max-w-full pl-0.5 pr-2 py-0.5 rounded-full bg-zinc-100 dark:bg-zinc-800 text-[11px] text-zinc-600 dark:text-zinc-300">
+                                                    <Avatar src={fbUser.pictureUrl} name={fbUser.name} size="sm" />
+                                                    <span className="truncate">Main account</span>
+                                                </span>
+                                                {pageCount > 0 && (
+                                                    <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-blue-50 dark:bg-blue-950/40 text-[11px] font-medium text-blue-700 dark:text-blue-300">
+                                                        + {pageCount} Page{pageCount === 1 ? "" : "s"}
+                                                    </span>
+                                                )}
+                                            </div>
+                                        );
+                                    })()}
                                 </div>
 
                                 {/* Stats & Info */}
                                 {account.connected ? (
                                     <div className="mt-4 pt-3 border-t border-zinc-100 dark:border-zinc-800/80 grid grid-cols-2 gap-2 text-left">
                                         <div>
-                                            <span className="text-[10px] uppercase text-zinc-400 font-semibold tracking-wider">Followers</span>
-                                            <p className="text-sm font-bold text-zinc-900 dark:text-zinc-100">{account.followers}</p>
+                                            {isFacebookProfileOnly(account) ? (
+                                                <>
+                                                    <span className="text-[10px] uppercase text-zinc-400 font-semibold tracking-wider">Account</span>
+                                                    <p className="text-sm font-bold text-zinc-900 dark:text-zinc-100">Personal</p>
+                                                </>
+                                            ) : (
+                                                <>
+                                                    <span className="text-[10px] uppercase text-zinc-400 font-semibold tracking-wider">Followers</span>
+                                                    <p className="text-sm font-bold text-zinc-900 dark:text-zinc-100">{account.followers}</p>
+                                                </>
+                                            )}
                                         </div>
                                         <div>
                                             <span className="text-[10px] uppercase text-zinc-400 font-semibold tracking-wider">Token Expiry</span>
@@ -652,14 +849,17 @@ function ConnectedAccountsInner() {
             >
                 <div className="space-y-4 py-3">
                     <p className="text-xs text-zinc-600 dark:text-zinc-400">
-                        You will be securely redirected to the official {connectModalAccount?.name} OAuth authorization page. We will request permissions to publish content and sync analytics.
+                        A secure {platformLabel(connectModalAccount?.platform)} window will open. If you&apos;re already signed in to{" "}
+                        {connectModalAccount?.platform === "facebook" || connectModalAccount?.platform === "instagram" ? "Facebook" : "the platform"} in this
+                        browser, you&apos;ll just confirm with one click. We request permissions to publish content and sync analytics.
                     </p>
 
                     {connectModalAccount?.platform === "facebook" && (
                         <div className="bg-blue-50 dark:bg-blue-950/30 border border-blue-100 dark:border-blue-900 rounded-xl p-3.5 text-xs text-blue-900 dark:text-blue-200 space-y-1.5">
-                            <span className="font-semibold block">In the Facebook dialog:</span>
-                            <p>1. Select the Page you want to manage here.</p>
-                            <p>2. Keep all permissions switched on — publishing needs <b>Create content</b>, and the Messenger inbox needs <b>Manage messages</b>.</p>
+                            <span className="font-semibold block">How it works:</span>
+                            <p>1. Continue as <b>your main Facebook account</b> — this is always connected.</p>
+                            <p>2. Optional: tick any <b>Pages</b> you manage. They are connected too and posted to automatically.</p>
+                            <p>3. You can remove Pages or disconnect at any time from this page.</p>
                         </div>
                     )}
 
@@ -670,6 +870,22 @@ function ConnectedAccountsInner() {
                             All access tokens are encrypted with AES-256-GCM before saving in our database and protected against CSRF attacks.
                         </div>
                     </div>
+
+                    {isConnecting && awaitingPopup && (
+                        <div className="flex items-center gap-3 p-3.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800/50">
+                            <RefreshCw className="w-4 h-4 text-purple-600 animate-spin shrink-0" />
+                            <div className="flex-1 text-xs text-zinc-700 dark:text-zinc-300">
+                                <span className="font-semibold block">Waiting for you to finish in the {platformLabel(connectModalAccount?.platform)} window…</span>
+                                <span className="text-zinc-500">Can&apos;t see it? It may be behind this window.</span>
+                            </div>
+                            <button
+                                onClick={handleFocusPopup}
+                                className="btn px-3 py-1.5 text-xs font-medium bg-white dark:bg-zinc-700 border border-zinc-300 dark:border-zinc-600 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-600"
+                            >
+                                Show window
+                            </button>
+                        </div>
+                    )}
 
                     <div className="flex justify-end gap-2 pt-2">
                         <button
@@ -690,8 +906,8 @@ function ConnectedAccountsInner() {
                                 </>
                             ) : (
                                 <>
-                                    <Zap className="w-3.5 h-3.5" />
-                                    Authorize & Connect
+                                    {connectModalAccount?.platform === "facebook" ? <FaFacebook className="w-3.5 h-3.5" /> : <Zap className="w-3.5 h-3.5" />}
+                                    {connectModalAccount?.platform === "facebook" ? "Continue with Facebook" : "Authorize & Connect"}
                                 </>
                             )}
                         </button>
@@ -719,13 +935,99 @@ function ConnectedAccountsInner() {
                 {manageModalAccount && (
                     <div className="space-y-4 py-3">
                         {/* Account Overview */}
-                        <div className="bg-zinc-50 dark:bg-zinc-800/50 p-4 rounded-xl border border-zinc-200 dark:border-zinc-700 flex items-center justify-between">
-                            <div>
-                                <h4 className="font-semibold text-sm text-zinc-900 dark:text-zinc-100">{manageModalAccount.name}</h4>
-                                <p className="text-xs text-zinc-500 font-mono">{manageModalAccount.handle}</p>
-                            </div>
-                            <Tag color="green" className="rounded-full px-2.5">Active</Tag>
-                        </div>
+                        {(() => {
+                            const fbUser = getFacebookUser(manageModalAccount);
+                            if (!fbUser) {
+                                return (
+                                    <div className="bg-zinc-50 dark:bg-zinc-800/50 p-4 rounded-xl border border-zinc-200 dark:border-zinc-700 flex items-center justify-between">
+                                        <div>
+                                            <h4 className="font-semibold text-sm text-zinc-900 dark:text-zinc-100">{manageModalAccount.name}</h4>
+                                            <p className="text-xs text-zinc-500 font-mono">{manageModalAccount.handle}</p>
+                                        </div>
+                                        <Tag color="green" className="rounded-full px-2.5">Active</Tag>
+                                    </div>
+                                );
+                            }
+
+                            const profileOnly = isFacebookProfileOnly(manageModalAccount);
+                            const pages = manageModalAccount.facebookPages || [];
+                            const discovered: { id?: string; name?: string; connected?: boolean }[] =
+                                manageModalAccount.metadata?.discoveredPages || [];
+                            const notPostable = discovered.filter((p) => p?.name && p.connected === false);
+                            const reconnect = () => {
+                                const acc = manageModalAccount;
+                                setManageModalAccount(null);
+                                handleOpenConnect(acc);
+                            };
+
+                            return (
+                                <div className="rounded-xl border border-zinc-200 dark:border-zinc-700 overflow-hidden">
+                                    <div className="flex items-center gap-3 p-3.5 bg-zinc-50 dark:bg-zinc-800/50">
+                                        <Avatar src={fbUser.pictureUrl} name={fbUser.name} />
+                                        <div className="min-w-0 flex-1">
+                                            <span className="text-[10px] uppercase tracking-wider font-semibold text-zinc-400 block">Main Facebook account</span>
+                                            <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 truncate block">{fbUser.name}</span>
+                                        </div>
+                                        <Tag color={profileOnly ? "green" : "orange"} className="rounded-full px-2.5 m-0">
+                                            {profileOnly ? "Connected" : "Reconnect needed"}
+                                        </Tag>
+                                    </div>
+                                    <div className="px-3.5 py-2.5 border-t border-zinc-200 dark:border-zinc-700 text-[11px] text-zinc-500 dark:text-zinc-400">
+                                        {profileOnly
+                                            ? "Posts to your main account are prepared here and confirmed by you in Facebook with one click (Facebook doesn't let apps post to personal accounts automatically)."
+                                            : "This is an older Page-only connection. Reconnect Facebook to add your main account."}
+                                    </div>
+
+                                    <div className="border-t border-zinc-200 dark:border-zinc-700">
+                                        <div className="flex items-center justify-between px-3.5 pt-3 pb-1.5">
+                                            <span className="text-[10px] uppercase tracking-wider font-semibold text-zinc-400">
+                                                Pages · published automatically
+                                            </span>
+                                            <button
+                                                type="button"
+                                                onClick={reconnect}
+                                                className="btn text-[11px] font-semibold text-blue-600 hover:underline"
+                                            >
+                                                {pages.length > 0 ? "Add or change Pages" : "Add Pages"}
+                                            </button>
+                                        </div>
+                                        {pages.length === 0 ? (
+                                            <p className="px-3.5 pb-3 text-[11px] text-zinc-500 dark:text-zinc-400">
+                                                No Pages connected. Click &ldquo;Add Pages&rdquo; and tick the Pages you manage in Facebook&apos;s dialog.
+                                            </p>
+                                        ) : (
+                                            <ul className="pb-1.5">
+                                                {pages.map((p) => (
+                                                    <li key={p.dbId} className="flex items-center gap-3 px-3.5 py-2">
+                                                        <Avatar src={p.avatarUrl} name={p.name} size="sm" />
+                                                        <span className="text-sm text-zinc-800 dark:text-zinc-200 truncate flex-1">{p.name}</span>
+                                                        {RECONNECT_STATUSES.includes(p.status) ? (
+                                                            <Tag color="orange" className="rounded-full m-0">Reconnect</Tag>
+                                                        ) : (
+                                                            <Tag color="green" className="rounded-full m-0">Active</Tag>
+                                                        )}
+                                                        <Popconfirm
+                                                            title={`Disconnect ${p.name}?`}
+                                                            description="Scheduled posts to this Page won't be published."
+                                                            okText="Disconnect"
+                                                            okButtonProps={{ danger: true }}
+                                                            onConfirm={() => handleDisconnectPage(p)}
+                                                        >
+                                                            <button type="button" className="btn text-[11px] text-red-600 hover:underline">Remove</button>
+                                                        </Popconfirm>
+                                                    </li>
+                                                ))}
+                                            </ul>
+                                        )}
+                                        {notPostable.length > 0 && (
+                                            <p className="px-3.5 pb-3 text-[11px] text-amber-700 dark:text-amber-400">
+                                                Not connected (you can&apos;t create posts there): {notPostable.map((p) => p.name).join(", ")}.
+                                            </p>
+                                        )}
+                                    </div>
+                                </div>
+                            );
+                        })()}
 
                         {/* Token Health */}
                         <div className="flex items-center justify-between p-3.5 bg-zinc-50 dark:bg-zinc-800/50 rounded-xl border border-zinc-200 dark:border-zinc-700">
@@ -744,7 +1046,7 @@ function ConnectedAccountsInner() {
                         </div>
 
                         {/* Facebook Messenger / webhook health */}
-                        {manageModalAccount.platform === "facebook" && (() => {
+                        {manageModalAccount.platform === "facebook" && !isFacebookProfileOnly(manageModalAccount) && (() => {
                             const meta = manageModalAccount.metadata || {};
                             const missing: string[] = Array.isArray(meta.missingMessagingPermissions) ? meta.missingMessagingPermissions : [];
                             const enabled = meta.webhooksSubscribed === true && missing.length === 0;

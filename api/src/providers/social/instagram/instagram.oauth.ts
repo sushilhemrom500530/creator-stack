@@ -1,5 +1,6 @@
 import { Injectable, Logger, BadRequestException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { AuthorizationUrlOptions } from '../social-provider.types';
 import {
   MetaTokenResponse,
   MetaLongLivedTokenResponse,
@@ -65,7 +66,7 @@ export class InstagramOAuth {
   /**
    * Generates Meta OAuth dialog URL for Instagram permissions.
    */
-  getAuthorizationUrl(state: string, redirectUri?: string): string {
+  getAuthorizationUrl(state: string, redirectUri?: string, options?: AuthorizationUrlOptions): string {
     const appId = this.getAppId();
     if (!appId) {
       throw new BadRequestException('META_APP_ID is not configured in server environment.');
@@ -81,6 +82,7 @@ export class InstagramOAuth {
       state,
       scope: scopes,
       response_type: 'code',
+      display: options?.display === 'popup' ? 'popup' : 'page',
     });
 
     return `https://www.facebook.com/${version}/dialog/oauth?${params.toString()}`;

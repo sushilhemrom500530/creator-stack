@@ -27,8 +27,16 @@ const SENSITIVE_KEYS = new Set([
   'appSecret',
 ]);
 
-function scrubSensitiveFields(obj: any): any {
+export function scrubSensitiveFields(obj: any): any {
   if (obj === null || obj === undefined) return obj;
+
+  // BSON values (ObjectId, Decimal128, ...) are leaves: walking their internals turns an
+  // ObjectId into `{ buffer: {...} }`, which the client then sends back as "[object Object]".
+  // Serialize them the same way JSON.stringify would (ObjectId -> 24-char hex string).
+  if (typeof obj === 'object' && typeof obj._bsontype === 'string') {
+    return typeof obj.toJSON === 'function' ? obj.toJSON() : obj.toString();
+  }
+  if (Buffer.isBuffer(obj)) return obj;
 
   // If it's a Mongoose document or has toObject / toJSON
   if (typeof obj.toObject === 'function') {

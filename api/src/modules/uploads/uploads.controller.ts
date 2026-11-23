@@ -15,7 +15,7 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor, FilesInterceptor } from '@nestjs/platform-express';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiConsumes, ApiQuery, ApiBody } from '@nestjs/swagger';
-import { UploadsService } from './uploads.service';
+import { UploadsService, UPLOAD_LIMITS } from './uploads.service';
 import { CurrentUser } from '../../common/decorators';
 import { JwtAuthGuard } from '../auth/guards';
 
@@ -30,7 +30,7 @@ export class UploadsController {
    * Fast upload to Cloudinary CDN (optimized f_auto,q_auto)
    */
   @Post('cloudinary')
-  @UseInterceptors(FileInterceptor('file'))
+  @UseInterceptors(FileInterceptor('file', { limits: { ...UPLOAD_LIMITS, files: 1 } }))
   @ApiConsumes('multipart/form-data')
   @ApiOperation({ summary: 'High-speed media upload to Cloudinary CDN with automatic optimizations' })
   @ApiBody({
@@ -56,7 +56,7 @@ export class UploadsController {
    * Fast upload to AWS S3
    */
   @Post('s3')
-  @UseInterceptors(FileInterceptor('file'))
+  @UseInterceptors(FileInterceptor('file', { limits: { ...UPLOAD_LIMITS, files: 1 } }))
   @ApiConsumes('multipart/form-data')
   @ApiOperation({ summary: 'High-speed media upload to AWS S3' })
   @ApiBody({
@@ -82,7 +82,7 @@ export class UploadsController {
    * Batch multiple file uploads (up to 10 files simultaneously)
    */
   @Post('multiple')
-  @UseInterceptors(FilesInterceptor('files', 10))
+  @UseInterceptors(FilesInterceptor('files', 10, { limits: { ...UPLOAD_LIMITS, files: 10 } }))
   @ApiConsumes('multipart/form-data')
   @ApiOperation({ summary: 'High-speed batch file upload (up to 10 files)' })
   @ApiBody({
@@ -110,7 +110,7 @@ export class UploadsController {
    * General upload endpoint with provider selector
    */
   @Post()
-  @UseInterceptors(FileInterceptor('file'))
+  @UseInterceptors(FileInterceptor('file', { limits: { ...UPLOAD_LIMITS, files: 1 } }))
   @ApiConsumes('multipart/form-data')
   @ApiOperation({ summary: 'Upload media with optional provider selector' })
   uploadGeneral(

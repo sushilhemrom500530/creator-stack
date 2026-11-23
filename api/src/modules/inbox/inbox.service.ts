@@ -274,7 +274,13 @@ export class InboxService {
 
     // Only show threads of accounts that are still connected.
     const accounts = await this.socialAccountModel
-      .find({ workspaceId: workspaceObjectId, isDeleted: false, platform: SocialPlatform.FACEBOOK })
+      // Personal-account connections have no Messenger inbox (that belongs to Pages).
+      .find({
+        workspaceId: workspaceObjectId,
+        isDeleted: false,
+        platform: SocialPlatform.FACEBOOK,
+        'metadata.connectionType': { $ne: 'profile' },
+      })
       .select('_id accountName platform profilePictureUrl status metadata')
       .lean();
     const accountIds = accounts.map((a) => a._id);

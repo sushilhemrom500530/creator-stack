@@ -17,7 +17,7 @@ import { ConnectAccountDto, UpdateAccountDto } from './dto';
 import { encryptToken, decryptToken, generateOAuthState, validateOAuthState } from '../../common/utils';
 import { Workspace, WorkspaceDocument } from '../workspaces/schemas/workspace.schema';
 import { SocialProviderFactory } from '../../providers/social/social-provider.factory';
-import { SocialAccountContext } from '../../providers/social/social-provider.types';
+import { SocialAccountContext, OAuthDisplayMode, TokenResult } from '../../providers/social/social-provider.types';
 
 @Injectable()
 export class SocialAccountsService {
@@ -90,6 +90,7 @@ export class SocialAccountsService {
     userId: string,
     redirectUri?: string,
     frontendUrl?: string,
+    display: OAuthDisplayMode = 'page',
   ): Promise<{ authUrl: string; state: string; platform: SocialPlatform }> {
     const workspace = await this.verifyWorkspaceAccess(workspaceId, userId);
 
@@ -103,10 +104,11 @@ export class SocialAccountsService {
       platform,
       frontendUrl,
       redirectUri,
+      display,
     });
 
     const provider = this.socialProviderFactory.getProvider(platform);
-    const authUrl = provider.getAuthorizationUrl(state, redirectUri);
+    const authUrl = provider.getAuthorizationUrl(state, redirectUri, { display });
 
     this.logger.log(`Generated OAuth authorization URL for [${platform}] in workspace ${workspace._id}`);
     return { authUrl, state, platform };
@@ -134,7 +136,40 @@ export class SocialAccountsService {
 
     const provider = this.socialProviderFactory.getProvider(platform);
     const tokenResult = await provider.exchangeCode(code, statePayload.redirectUri);
-    const profile = await provider.getAccount(tokenResult.accessToken);
+    const account = await this.connectFromTokenResult(provider, platform, userId, workspaceId, tokenResult);
+
+    // Further accounts authorized in the same login (e.g. Facebook Pages shared alongside the
+    // person's own account). Each is independent: one failing never undoes the others.
+    const extra = tokenResult.additionalAccounts || [];
+    if (extra.length > 0) {
+      const connectedIds: string[] = [];
+      for (const extraResult of extra) {
+        try {
+          const connected = await this.connectFromTokenResult(provider, platform, userId, workspaceId, extraResult);
+          connectedIds.push(connected.platformAccountId);
+        } catch (error: any) {
+          this.logger.warn(
+            `Could not connect additional ${platform} account [${extraResult.profile?.platformAccountId}]: ${error.message}`,
+          );
+        }
+      }
+      account.metadata = { ...(account.metadata || {}), connectedPageIds: connectedIds };
+      account.markModified('metadata');
+      await account.save();
+    }
+
+    return account;
+  }
+
+  /** Saves one connection from a token exchange (create or reconnect) and runs the post-connect hook. */
+  private async connectFromTokenResult(
+    provider: ReturnType<SocialProviderFactory['getProvider']>,
+    platform: SocialPlatform,
+    userId: string,
+    workspaceId: string,
+    tokenResult: TokenResult,
+  ): Promise<SocialAccountDocument> {
+    const profile = tokenResult.profile ?? (await provider.getAccount(tokenResult.accessToken));
 
     const platformAccountId = profile.platformAccountId || tokenResult.metadata?.instagramUserId || tokenResult.metadata?.pageId || 'unknown';
     const accountName = profile.accountName && profile.accountName !== 'Instagram Business'
@@ -304,6 +339,10 @@ export class SocialAccountsService {
       // undefined = provider did not say; null = token does not expire.
       if (tokenResult.tokenExpiresAt !== undefined) {
         account.tokenExpiresAt = tokenResult.tokenExpiresAt;
+      }
+      if (tokenResult.metadata) {
+        account.metadata = { ...(account.metadata || {}), ...tokenResult.metadata };
+        account.markModified('metadata');
       }
       account.status = SocialAccountStatus.ACTIVE;
       account.lastError = null;

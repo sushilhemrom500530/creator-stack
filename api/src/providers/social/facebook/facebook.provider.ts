@@ -11,6 +11,7 @@ import {
   AnalyticsParams,
   AnalyticsResult,
   AccountConnectedResult,
+  AuthorizationUrlOptions,
 } from '../social-provider.types';
 import { FacebookOAuth } from './facebook.oauth';
 import { FacebookClient } from './facebook.client';
@@ -29,6 +30,14 @@ export const FACEBOOK_MAX_POST_LENGTH = 63206;
 /** Practical cap for multi-photo posts (attached_media). */
 export const FACEBOOK_MAX_PHOTOS = 10;
 
+/** A Facebook connection of the person's own account (no Page): identity only, never a publishing target. */
+export function isFacebookProfileConnection(metadata?: Record<string, any> | null): boolean {
+  return metadata?.connectionType === 'profile';
+}
+
+export const FACEBOOK_PROFILE_PUBLISH_ERROR =
+  "Facebook doesn't allow apps to post to personal profiles. Connect a Facebook Page (managed by your account) to publish.";
+
 export function isFacebookVideoUrl(url: string): boolean {
   return VIDEO_EXTENSIONS.test(url) || /\/video\/upload\//i.test(url);
 }
@@ -46,77 +55,114 @@ export class FacebookProvider implements SocialProvider {
   /**
    * Generates Facebook OAuth URL.
    */
-  getAuthorizationUrl(state: string, redirectUri?: string): string {
-    return this.facebookOAuth.getAuthorizationUrl(state, redirectUri);
+  getAuthorizationUrl(state: string, redirectUri?: string, options?: AuthorizationUrlOptions): string {
+    return this.facebookOAuth.getAuthorizationUrl(state, redirectUri, options);
   }
 
   /**
-   * Exchanges code for short-lived token -> long-lived user token -> discovers the managed Page to connect.
+   * Exchanges the code for a long-lived user token and builds the connection:
+   *  - primary: the person's own Facebook account (`connectionType: 'profile'`). Always connected.
+   *    Meta does not let apps post to personal profiles, so posts to it are finished by the user
+   *    (assisted sharing).
+   *  - additionalAccounts: every Page the person shared in the dialog and can create content on
+   *    (`connectionType: 'page'`), published to automatically with its Page token.
+   * Declining the Page permissions is fine: the main account still connects.
    */
   async exchangeCode(code: string, redirectUri?: string): Promise<TokenResult> {
-    // 1. Get short-lived user token
+    // 1. Short-lived user token -> 60-day long-lived user token
     const shortLived = await this.facebookOAuth.exchangeCodeForShortLivedToken(code, redirectUri);
-
-    // 2. Exchange for 60-day long-lived user token
     const longLived = await this.facebookOAuth.exchangeForLongLivedUserToken(shortLived.access_token);
-
-    // 3. Make sure the user did not untick permissions we cannot work without
-    const granted = await this.facebookOAuth.fetchGrantedPermissions(longLived.access_token);
-    if (granted) {
-      const missing = FACEBOOK_REQUIRED_PUBLISH_PERMISSIONS.filter((p) => !granted.includes(p));
-      if (missing.length > 0) {
-        throw new BadRequestException(
-          `Facebook did not grant the permissions needed to publish to your Page (${missing.join(', ')}). ` +
-            'Please connect again and keep all requested permissions enabled.',
-        );
-      }
-    }
-
-    // 4. Fetch managed Facebook Pages with Page Access Tokens
-    const pages = await this.facebookOAuth.fetchManagedPages(longLived.access_token);
-
-    if (!pages || pages.length === 0) {
-      throw new BadRequestException(
-        'No Facebook Pages were shared with this app. Make sure you are an admin of at least one Page and select it in the Facebook permission dialog.',
-      );
-    }
-
-    // Prefer the first Page where the user can actually create content.
-    const primaryPage = this.pickPublishablePage(pages);
+    const userToken = longLived.access_token;
     const userTokenExpiresAt = longLived.expires_in
       ? new Date(Date.now() + longLived.expires_in * 1000)
       : new Date(Date.now() + 60 * 24 * 60 * 60 * 1000); // 60 days fallback
 
+    // 2. Who signed in, what was granted, and which Pages were shared.
+    const [facebookUser, granted, pages] = await Promise.all([
+      this.facebookOAuth.fetchUserProfile(userToken),
+      this.facebookOAuth.fetchGrantedPermissions(userToken),
+      this.facebookOAuth.fetchManagedPages(userToken).catch((error: any) => {
+        // Page permissions declined or unavailable: connect the main account only.
+        this.logger.warn(`Could not list Facebook Pages (connecting the account only): ${error?.message}`);
+        return [] as FacebookPageAccount[];
+      }),
+    ]);
+
+    if (!facebookUser) {
+      throw new BadRequestException('Could not read your Facebook account. Please try connecting again.');
+    }
+
+    const missingPublishPermissions = granted
+      ? FACEBOOK_REQUIRED_PUBLISH_PERMISSIONS.filter((p) => !granted.includes(p))
+      : [];
     const missingMessagingPermissions = granted
       ? FACEBOOK_MESSAGING_PERMISSIONS.filter((p) => !granted.includes(p))
       : [];
+    const publishablePages =
+      missingPublishPermissions.length === 0 ? (pages || []).filter((p) => this.canPublishToPage(p)) : [];
+    const discoveredPages = (pages || []).map((p) => ({
+      id: p.id,
+      name: p.name,
+      category: p.category,
+      picture: p.picture?.data?.url,
+      fanCount: p.fan_count || p.followers_count || 0,
+      connected: publishablePages.some((pp) => pp.id === p.id),
+    }));
 
-    return {
-      accessToken: primaryPage.access_token, // Page token derived from a long-lived user token does not expire
-      refreshToken: longLived.access_token, // Long-lived user token, used to re-derive the Page token
+    // 3. One additional connection per Page the person can post to.
+    const additionalAccounts: TokenResult[] = publishablePages.map((page) => ({
+      accessToken: page.access_token, // Page token derived from a long-lived user token does not expire
+      refreshToken: userToken, // used to re-derive the Page token
       expiresIn: longLived.expires_in,
       tokenExpiresAt: null,
       scopes: granted || [],
+      profile: {
+        platformAccountId: page.id,
+        accountName: page.name,
+        profilePictureUrl: page.picture?.data?.url,
+        followersCount: page.followers_count || page.fan_count || 0,
+      },
       metadata: {
-        pageId: primaryPage.id,
-        pageName: primaryPage.name,
-        category: primaryPage.category,
-        pageTasks: primaryPage.tasks || [],
+        connectionType: 'page',
+        canPublish: true,
+        pageId: page.id,
+        pageName: page.name,
+        category: page.category,
+        pageTasks: page.tasks || [],
         userTokenExpiresAt: userTokenExpiresAt.toISOString(),
         missingMessagingPermissions,
-        discoveredPages: pages.map((p) => ({
-          id: p.id,
-          name: p.name,
-          category: p.category,
-          picture: p.picture?.data?.url,
-          fanCount: p.fan_count || p.followers_count || 0,
-        })),
+        facebookUser,
       },
+    }));
+
+    // 4. Primary: the person's own Facebook account.
+    return {
+      accessToken: userToken,
+      refreshToken: userToken,
+      expiresIn: longLived.expires_in,
+      tokenExpiresAt: userTokenExpiresAt,
+      scopes: granted || [],
+      profile: {
+        platformAccountId: facebookUser.id,
+        accountName: facebookUser.name,
+        profilePictureUrl: facebookUser.pictureUrl,
+      },
+      metadata: {
+        connectionType: 'profile',
+        canPublish: false,
+        facebookUser,
+        discoveredPages,
+        connectedPageIds: publishablePages.map((p) => p.id),
+        missingPublishPermissions: (pages || []).length > 0 ? missingPublishPermissions : [],
+        userTokenExpiresAt: userTokenExpiresAt.toISOString(),
+      },
+      additionalAccounts,
     };
   }
 
-  private pickPublishablePage(pages: FacebookPageAccount[]): FacebookPageAccount {
-    return pages.find((p) => !p.tasks || p.tasks.includes('CREATE_CONTENT')) || pages[0];
+  /** The person can create posts on this Page (tasks are absent for some legacy roles). */
+  private canPublishToPage(page: FacebookPageAccount): boolean {
+    return Boolean(page.access_token) && (!page.tasks || page.tasks.includes('CREATE_CONTENT'));
   }
 
   /**
@@ -143,7 +189,24 @@ export class FacebookProvider implements SocialProvider {
    * Re-derives the Page Access Token for the connected Page using the long-lived User Token.
    */
   async refreshToken(userLongLivedToken: string, account?: SocialAccountRef): Promise<TokenResult> {
+    const facebookUser = await this.facebookOAuth.fetchUserProfile(userLongLivedToken);
+
+    // Personal-account connection: the stored id is the user's own id. Validating the user token is
+    // enough; also report which Pages are currently available.
+    if (facebookUser && account?.platformAccountId === facebookUser.id) {
+      const available = await this.facebookOAuth.fetchManagedPages(userLongLivedToken).catch(() => [] as FacebookPageAccount[]);
+      return {
+        accessToken: userLongLivedToken,
+        refreshToken: userLongLivedToken,
+        metadata: {
+          facebookUser,
+          discoveredPages: available.map((p) => ({ id: p.id, name: p.name, category: p.category, picture: p.picture?.data?.url })),
+        },
+      };
+    }
+
     const pages = await this.facebookOAuth.fetchManagedPages(userLongLivedToken);
+
     if (!pages || pages.length === 0) {
       throw new BadRequestException('Failed to refresh: No accessible Facebook Pages found.');
     }
@@ -162,6 +225,8 @@ export class FacebookProvider implements SocialProvider {
       accessToken: page.access_token,
       refreshToken: userLongLivedToken,
       tokenExpiresAt: null,
+      // Keeps the "Connected via" identity current (name/photo changes) and backfills older connections.
+      ...(facebookUser ? { metadata: { facebookUser } } : {}),
     };
   }
 
@@ -170,6 +235,10 @@ export class FacebookProvider implements SocialProvider {
    * is still usable for publishing, so we only record the outcome.
    */
   async onAccountConnected(account: SocialAccountContext): Promise<AccountConnectedResult> {
+    // Webhooks (Messenger, Page feed) exist only for Pages.
+    if (isFacebookProfileConnection(account.metadata)) {
+      return { metadata: {} };
+    }
     try {
       const ok = await this.facebookClient.subscribePageToWebhooks(account.platformAccountId, account.accessToken);
       return {
@@ -194,6 +263,7 @@ export class FacebookProvider implements SocialProvider {
   }
 
   async onAccountDisconnected(account: SocialAccountContext): Promise<void> {
+    if (isFacebookProfileConnection(account.metadata)) return;
     try {
       await this.facebookClient.unsubscribePageFromWebhooks(account.platformAccountId, account.accessToken);
     } catch (error: any) {
@@ -205,6 +275,9 @@ export class FacebookProvider implements SocialProvider {
    * Publishes post to Facebook Page: video, single photo, multi-photo album post, or text/link post.
    */
   async publishPost(account: SocialAccountContext, post: PublishPostInput): Promise<PublishResult> {
+    if (isFacebookProfileConnection(account.metadata)) {
+      return { success: false, errorMessage: FACEBOOK_PROFILE_PUBLISH_ERROR };
+    }
     const pageId = account.platformAccountId;
     const pageAccessToken = account.accessToken;
     const mediaUrls = (post.mediaUrls || []).filter(Boolean);

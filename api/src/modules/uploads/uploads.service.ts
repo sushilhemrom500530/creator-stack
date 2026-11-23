@@ -17,6 +17,26 @@ export interface FileValidationOptions {
   maxSizeBytes?: number;
 }
 
+/** Hard cap per file; also enforced while streaming by the upload interceptors (UPLOAD_LIMITS). */
+export const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
+export const UPLOAD_LIMITS = { fileSize: MAX_UPLOAD_BYTES } as const;
+
+const ROOT_FOLDER = 'creator-stack';
+
+/**
+ * Storage folder for a workspace's media: `creator-stack/<workspaceId>[/<sub>]`.
+ * The optional client-supplied sub-folder is reduced to safe path segments, so uploads can never
+ * escape the workspace's folder.
+ */
+export function resolveUploadFolder(workspaceId: string, requested?: string | null): string {
+  const segments = (requested || '')
+    .split('/')
+    .map((s) => s.trim().toLowerCase().replace(/[^a-z0-9_-]/g, ''))
+    .filter((s) => s && s !== ROOT_FOLDER)
+    .slice(0, 3);
+  return [ROOT_FOLDER, workspaceId, ...segments].join('/');
+}
+
 @Injectable()
 export class UploadsService {
   private readonly logger = new Logger(UploadsService.name);
@@ -25,13 +45,13 @@ export class UploadsService {
     'image/png',
     'image/webp',
     'image/gif',
-    'image/svg+xml',
     'video/mp4',
     'video/quicktime',
     'video/webm',
+    'video/x-m4v',
     'application/pdf',
   ];
-  private readonly defaultMaxSize = 100 * 1024 * 1024; // 100MB
+  private readonly defaultMaxSize = MAX_UPLOAD_BYTES;
 
   constructor(
     @InjectModel(Media.name) private readonly mediaModel: Model<MediaDocument>,
@@ -41,6 +61,9 @@ export class UploadsService {
   ) {}
 
   private async verifyWorkspaceAccess(workspaceId: string, userId: string): Promise<WorkspaceDocument> {
+    if (!workspaceId || !Types.ObjectId.isValid(workspaceId)) {
+      throw new BadRequestException('A valid workspace is required. Please reload the page and try again.');
+    }
     const userObjectId = new Types.ObjectId(userId);
     const workspace = await this.workspaceModel.findOne({
       _id: new Types.ObjectId(workspaceId),
@@ -62,11 +85,11 @@ export class UploadsService {
     workspaceId: string,
     userId: string,
     provider: 'cloudinary' | 's3' = 'cloudinary',
-    folder = 'creator-stack',
+    folder?: string,
     tags: string[] = [],
   ): Promise<MediaDocument> {
-    if (!file) {
-      throw new BadRequestException('No file provided for upload.');
+    if (!file || !file.buffer || file.size === 0) {
+      throw new BadRequestException('No file provided for upload, or the file is empty.');
     }
 
     await this.verifyWorkspaceAccess(workspaceId, userId);
@@ -74,7 +97,7 @@ export class UploadsService {
     // Validate MIME type
     if (!this.defaultAllowedMimes.includes(file.mimetype)) {
       throw new BadRequestException(
-        `Invalid file type: ${file.mimetype}. Allowed types: images, mp4/mov videos, pdfs.`,
+        `${file.originalname}: unsupported file type (${file.mimetype || 'unknown'}). Use JPG, PNG, WEBP, GIF, MP4, MOV, WEBM or PDF.`,
       );
     }
 
@@ -87,7 +110,7 @@ export class UploadsService {
 
     // Dispatch to requested storage provider
     const storageProvider = provider === 's3' ? this.s3Storage : this.cloudinaryStorage;
-    const result = await storageProvider.upload(file, folder);
+    const result = await storageProvider.upload(file, resolveUploadFolder(workspaceId, folder));
 
     // Save metadata in database
     const media = new this.mediaModel({
@@ -122,7 +145,7 @@ export class UploadsService {
     workspaceId: string,
     userId: string,
     provider: 'cloudinary' | 's3' = 'cloudinary',
-    folder = 'creator-stack',
+    folder?: string,
   ): Promise<MediaDocument[]> {
     if (!files || files.length === 0) {
       throw new BadRequestException('No files provided for batch upload.');

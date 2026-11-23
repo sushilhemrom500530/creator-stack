@@ -10,6 +10,8 @@ export enum PostStatus {
   PUBLISHING = 'publishing',
   PUBLISHED = 'published',
   PARTIALLY_PUBLISHED = 'partially_published',
+  /** Everything automatic is done; one or more targets wait for the user to share them (Facebook personal account). */
+  AWAITING_SHARE = 'awaiting_share',
   FAILED = 'failed',
   ARCHIVED = 'archived',
 }
@@ -18,6 +20,11 @@ export enum PostTargetStatus {
   PENDING = 'pending',
   PROCESSING = 'processing',
   PUBLISHED = 'published',
+  /**
+   * Assisted publishing: the platform does not allow apps to post here (Facebook personal profiles),
+   * so the user shares it through the platform's own dialog and then marks it as shared.
+   */
+  AWAITING_SHARE = 'awaiting_share',
   FAILED = 'failed',
   CANCELLED = 'cancelled',
 }

@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useCallback, Suspense } from "react";
 import Link from "next/link";
+import { useSearchParams, useRouter, usePathname } from "next/navigation";
 import { Table, Input, Select, Tag, Popconfirm, App, Tooltip, Modal, Spin } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import {
@@ -26,6 +27,10 @@ import {
 } from "lucide-react";
 import { FaTwitter, FaLinkedin, FaFacebook, FaInstagram, FaThreads, FaWhatsapp } from "react-icons/fa6";
 import { postsApi, publishingApi, getActiveWorkspaceId } from "@/lib/api";
+import FacebookShareDialog, {
+    toFacebookShareTarget,
+    type FacebookShareTarget,
+} from "@/components/dashboard/user/shared/facebook-share-dialog";
 
 export interface PostTargetRecord {
     accountId: {
@@ -38,7 +43,8 @@ export interface PostTargetRecord {
     platform: string;
     platformContent?: string;
     mediaOverrides?: string[];
-    status: 'pending' | 'processing' | 'published' | 'failed' | 'cancelled';
+    status: 'pending' | 'processing' | 'published' | 'awaiting_share' | 'failed' | 'cancelled';
+    options?: { linkUrl?: string } & Record<string, unknown>;
     externalPostId?: string;
     externalPostUrl?: string;
     errorMessage?: string;
@@ -51,7 +57,7 @@ export interface PostRecord {
     baseContent: string;
     mediaUrls: string[];
     targets: PostTargetRecord[];
-    status: 'draft' | 'scheduled' | 'publishing' | 'published' | 'partially_published' | 'failed' | 'archived';
+    status: 'draft' | 'scheduled' | 'publishing' | 'published' | 'partially_published' | 'awaiting_share' | 'failed' | 'archived';
     scheduledAt?: string;
     publishedAt?: string;
     createdAt: string;
@@ -68,6 +74,7 @@ function UserPostsInner() {
         publishing: 0,
         published: 0,
         failed: 0,
+        awaitingShare: 0,
     });
     const [isLoading, setIsLoading] = useState(false);
     const [searchTerm, setSearchTerm] = useState("");
@@ -82,6 +89,7 @@ function UserPostsInner() {
     const [editContent, setEditContent] = useState("");
     const [isSavingEdit, setIsSavingEdit] = useState(false);
     const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
+    const [shareTarget, setShareTarget] = useState<FacebookShareTarget | null>(null);
 
     const workspaceId = getActiveWorkspaceId();
 
@@ -107,7 +115,7 @@ function UserPostsInner() {
             }
 
             if (summaryRes.status === "fulfilled") {
-                setSummary(summaryRes.value);
+                setSummary({ awaitingShare: 0, ...summaryRes.value });
             }
         } catch (error: any) {
             console.log("Error loading posts:", error.message);
@@ -120,13 +128,42 @@ function UserPostsInner() {
         loadPosts();
     }, [loadPosts]);
 
+    // Deep link from the "Ready to share on Facebook" notification: /user/posts?share=<postId>
+    const searchParams = useSearchParams();
+    const router = useRouter();
+    const pathname = usePathname();
+    const sharePostId = searchParams.get("share");
+    useEffect(() => {
+        if (!sharePostId) return;
+        let cancelled = false;
+        postsApi
+            .getPost(sharePostId)
+            .then((post) => {
+                if (cancelled) return;
+                const awaiting = (post?.targets || []).find((t: PostTargetRecord) => t.status === "awaiting_share");
+                if (awaiting) setShareTarget(toFacebookShareTarget(post, awaiting));
+                else message.info("This post has already been shared.");
+            })
+            .catch((error: unknown) => message.error(`Couldn't open the post: ${error instanceof Error ? error.message : 'unknown error'}`))
+            .finally(() => router.replace(pathname, { scroll: false }));
+        return () => {
+            cancelled = true;
+        };
+    }, [sharePostId, message, router, pathname]);
+
     // Instant Publish Now handler
     const handlePublishNow = async (postId: string) => {
         setActionLoadingId(postId);
         try {
             message.loading("Dispatching post across selected social networks...", 1.5);
-            await publishingApi.publishNow(postId);
-            message.success("Post publishing process completed!");
+            const published = await publishingApi.publishNow(postId);
+            const awaiting = (published?.targets || []).find((t: PostTargetRecord) => t.status === "awaiting_share");
+            if (awaiting) {
+                message.info("Almost done — finish your post on Facebook.");
+                setShareTarget(toFacebookShareTarget(published, awaiting));
+            } else {
+                message.success("Post publishing process completed!");
+            }
             loadPosts();
         } catch (error: any) {
             message.error(`Publishing failed: ${error.message}`);
@@ -227,6 +264,9 @@ function UserPostsInner() {
         } else if (target.status === "processing") {
             statusDot = <span className="w-2 h-2 rounded-full bg-blue-500 animate-ping" />;
             statusTooltip = "Currently Publishing...";
+        } else if (target.status === "awaiting_share") {
+            statusDot = <span className="w-2 h-2 rounded-full bg-blue-500" />;
+            statusTooltip = "Ready to share — finish this post in Facebook.";
         }
 
         return (
@@ -235,6 +275,14 @@ function UserPostsInner() {
                     <Icon className="w-3.5 h-3.5" />
                     <span className="capitalize">{platform}</span>
                     {statusDot}
+                    {target.status === "awaiting_share" && (
+                        <button
+                            onClick={() => setShareTarget(toFacebookShareTarget(record, target))}
+                            className="btn ml-1 px-1.5 py-0.5 rounded bg-[#1877F2] hover:bg-[#166FE5] text-white text-[10px] font-bold transition-all"
+                        >
+                            Share
+                        </button>
+                    )}
                     {target.status === "failed" && (
                         <button
                             onClick={() => handleRetryTarget(record._id, accountId, target.platform)}
@@ -260,6 +308,12 @@ function UserPostsInner() {
                 return (
                     <Tag className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-50 text-amber-700 border-amber-200">
                         <AlertTriangle className="w-3.5 h-3.5" /> Partial Failure
+                    </Tag>
+                );
+            case "awaiting_share":
+                return (
+                    <Tag className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-blue-50 text-blue-700 border-blue-200">
+                        <FaFacebook className="w-3.5 h-3.5" /> Ready to share
                     </Tag>
                 );
             case "scheduled":
@@ -504,6 +558,29 @@ function UserPostsInner() {
                 </div>
             </div>
 
+            {/* Assisted publishing: posts waiting for the user to share on Facebook */}
+            {summary.awaitingShare > 0 && statusFilter !== "awaiting_share" && (
+                <div className="card p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border border-blue-200 bg-blue-50/60">
+                    <div className="flex items-center gap-3">
+                        <span className="w-9 h-9 rounded-xl bg-[#1877F2] text-white flex items-center justify-center shrink-0">
+                            <FaFacebook className="w-5 h-5" />
+                        </span>
+                        <div>
+                            <p className="text-sm font-semibold text-slate-800">
+                                {summary.awaitingShare} {summary.awaitingShare === 1 ? "post is" : "posts are"} ready to share on Facebook
+                            </p>
+                            <p className="text-xs text-slate-600">Facebook needs you to confirm posts to your personal account — it takes a few seconds each.</p>
+                        </div>
+                    </div>
+                    <button
+                        onClick={() => { setStatusFilter("awaiting_share"); setPage(1); }}
+                        className="btn px-4 py-2 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white text-xs font-semibold shrink-0"
+                    >
+                        Review now
+                    </button>
+                </div>
+            )}
+
             {/* Filter Section */}
             <div className="card p-5 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
@@ -558,6 +635,7 @@ function UserPostsInner() {
                             options={[
                                 { value: "all", label: "⚡ All Statuses" },
                                 { value: "published", label: "✅ Published" },
+                                { value: "awaiting_share", label: "📣 Ready to share" },
                                 { value: "partially_published", label: "⚠️ Partial Delivery" },
                                 { value: "scheduled", label: "🕒 Scheduled" },
                                 { value: "publishing", label: "🔄 Publishing" },
@@ -590,6 +668,15 @@ function UserPostsInner() {
                     className="custom-antd-table"
                 />
             </div>
+
+            <FacebookShareDialog
+                target={shareTarget}
+                onClose={() => setShareTarget(null)}
+                onShared={() => {
+                    setShareTarget(null);
+                    loadPosts();
+                }}
+            />
 
             {/* Edit Modal */}
             <Modal

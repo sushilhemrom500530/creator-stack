@@ -9,7 +9,10 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { Post, PostDocument, PostStatus, PostTargetStatus } from '../posts/schemas/post.schema';
 import { SocialAccountsService } from '../social-accounts/social-accounts.service';
-import { SocialAccountStatus } from '../social-accounts/schemas/social-account.schema';
+import { SocialAccountStatus, SocialPlatform } from '../social-accounts/schemas/social-account.schema';
+import {
+  isFacebookProfileConnection,
+} from '../../providers/social/facebook/facebook.provider';
 import { SocialProviderFactory } from '../../providers/social/social-provider.factory';
 import { SocialAccountContext, PublishPostInput } from '../../providers/social/social-provider.types';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -87,20 +90,38 @@ export class PublishingService {
     const allPublished = post.targets.every((t) => t.status === PostTargetStatus.PUBLISHED);
     const anyPublished = post.targets.some((t) => t.status === PostTargetStatus.PUBLISHED);
     const anyFailed = post.targets.some((t) => t.status === PostTargetStatus.FAILED);
+    const anyAwaiting = post.targets.some((t) => t.status === PostTargetStatus.AWAITING_SHARE);
 
     if (allPublished) {
       post.status = PostStatus.PUBLISHED;
-      post.publishedAt = new Date();
-    } else if (anyFailed && anyPublished) {
+      post.publishedAt = post.publishedAt || new Date();
+    } else if (anyFailed && (anyPublished || anyAwaiting)) {
       post.status = PostStatus.PARTIALLY_PUBLISHED;
     } else if (anyFailed) {
       post.status = PostStatus.FAILED;
+    } else if (anyAwaiting) {
+      // Automatic targets are done; the rest is waiting for the user to share.
+      post.status = PostStatus.AWAITING_SHARE;
     }
   }
 
   private async notifyOutcome(post: PostDocument): Promise<void> {
     const link = `/user/posts/view/${post._id}`;
+    const awaiting = post.targets.filter((t) => t.status === PostTargetStatus.AWAITING_SHARE);
     try {
+      // Assisted publishing reminder (also fires for scheduled posts at their scheduled time).
+      if (awaiting.length > 0) {
+        await this.notificationsService.sendNotification({
+          userId: post.userId.toString(),
+          workspaceId: post.workspaceId.toString(),
+          title: 'Ready to share on Facebook 📣',
+          message: 'Your post is prepared. Click to open it and share it to your Facebook account in one step.',
+          type: 'info',
+          category: 'publishing',
+          // Opens the Posts page with this post's Share dialog already open.
+          link: `/user/posts?share=${post._id}`,
+        });
+      }
       if (post.status === PostStatus.PUBLISHED) {
         const platforms = Array.from(new Set(post.targets.map((t) => t.platform))).join(', ');
         await this.notificationsService.sendNotification({
@@ -152,6 +173,15 @@ export class PublishingService {
         throw new Error(
           `Your ${platform} account "${accountDoc.accountName}" needs to be reconnected before posting. Go to Connected Accounts and reconnect it.`,
         );
+      }
+
+      // Facebook personal accounts can't be posted to by apps: hand this target to the user
+      // (assisted sharing through Facebook's own Share dialog) instead of calling the API.
+      if (platform === SocialPlatform.FACEBOOK && isFacebookProfileConnection(accountDoc.metadata)) {
+        target.status = PostTargetStatus.AWAITING_SHARE;
+        target.errorMessage = null;
+        this.logger.log(`Target [${platform}:${accountId}] is a personal account: awaiting user share.`);
+        return;
       }
 
       // 2. Build account execution context
@@ -257,5 +287,43 @@ export class PublishingService {
     } finally {
       this.inFlight.delete(key);
     }
+  }
+
+  /**
+   * Assisted publishing: the user confirms they shared an `awaiting_share` target through the
+   * platform's own dialog. Optionally records the link of the resulting post.
+   */
+  async markTargetShared(postId: string, accountId: string, postUrl?: string): Promise<PostDocument> {
+    const post = await this.postModel.findOne({ _id: new Types.ObjectId(postId), isDeleted: false });
+    if (!post) throw new NotFoundException('Post not found.');
+
+    const target = post.targets.find((t: any) => t.accountId.toString() === accountId);
+    if (!target) throw new NotFoundException('Target account not found on this post.');
+    if (target.status === PostTargetStatus.PUBLISHED) return post;
+    if (target.status !== PostTargetStatus.AWAITING_SHARE) {
+      throw new BadRequestException('Only posts waiting to be shared can be marked as shared.');
+    }
+
+    const url = postUrl?.trim();
+    if (url) {
+      let parsed: URL;
+      try {
+        parsed = new URL(url);
+      } catch {
+        throw new BadRequestException('The post link must be a valid URL.');
+      }
+      if (parsed.protocol !== 'https:' || !/(^|\.)(facebook\.com|fb\.com|fb\.watch)$/i.test(parsed.hostname)) {
+        throw new BadRequestException('The post link must be a facebook.com link.');
+      }
+      target.externalPostUrl = parsed.toString();
+    }
+
+    target.status = PostTargetStatus.PUBLISHED;
+    target.publishedAt = new Date();
+    target.errorMessage = undefined;
+
+    this.applyAggregateStatus(post);
+    post.markModified('targets');
+    return post.save();
   }
 }

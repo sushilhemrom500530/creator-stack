@@ -7,8 +7,18 @@ import {
   HttpStatus,
   Inject,
   forwardRef,
+  Body,
 } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
+import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiPropertyOptional } from '@nestjs/swagger';
+import { IsOptional, IsString, MaxLength } from 'class-validator';
+
+export class MarkSharedDto {
+  @ApiPropertyOptional({ description: 'Link to the post on Facebook (optional)', example: 'https://www.facebook.com/…' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(2048)
+  postUrl?: string;
+}
 import { PublishingService } from './publishing.service';
 import { PostsService } from '../posts/posts.service';
 import { CurrentUser } from '../../common/decorators';
@@ -55,5 +65,22 @@ export class PublishingController {
   ) {
     await this.postsService.findOne(postId, userId);
     return this.publishingService.retryTarget(postId, accountId, userId);
+  }
+
+  /**
+   * Assisted publishing: mark a target the user shared through the platform's own dialog.
+   */
+  @Post('posts/:id/targets/:accountId/mark-shared')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Mark an awaiting-share target (e.g. Facebook personal account) as shared by the user' })
+  @ApiResponse({ status: HttpStatus.OK, description: 'Target marked as shared' })
+  async markShared(
+    @Param('id') postId: string,
+    @Param('accountId') accountId: string,
+    @CurrentUser('userId') userId: string,
+    @Body() body: MarkSharedDto,
+  ) {
+    await this.postsService.findOne(postId, userId);
+    return this.publishingService.markTargetShared(postId, accountId, body?.postUrl);
   }
 }

@@ -1,5 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
+  ArrayMaxSize,
   IsArray,
   IsBoolean,
   IsDateString,
@@ -7,6 +8,8 @@ import {
   IsNotEmpty,
   IsOptional,
   IsString,
+  IsUrl,
+  MaxLength,
   ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
@@ -22,10 +25,13 @@ export class CreatePostDto {
   @ApiProperty({ example: 'Excited to announce our new SocialFlow AI platform launch! 🚀' })
   @IsString()
   @IsNotEmpty()
+  @MaxLength(63206)
   baseContent: string;
 
   @ApiPropertyOptional({ example: ['https://cdn.creatorstack.com/media/banner.jpg'] })
   @IsArray()
+  @ArrayMaxSize(10, { message: 'A post can include up to 10 media files.' })
+  @IsUrl({ protocols: ['https'], require_protocol: true }, { each: true, message: 'Each media item must be an uploaded https URL.' })
   @IsOptional()
   mediaUrls?: string[];
 

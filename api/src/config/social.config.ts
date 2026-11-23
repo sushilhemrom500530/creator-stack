@@ -13,6 +13,8 @@ export const socialConfig = registerAs('social', () => ({
     threadsAppSecret: process.env.THREADS_CLIENT_SECRET || process.env.THREAD_APP_SECRET || process.env.META_APP_SECRET,
     threadsCallbackUrl: process.env.THREADS_REDIRECT_URI || 'http://localhost:8080/api/v1/social-accounts/oauth/threads/callback',
     graphVersion: process.env.META_GRAPH_VERSION || 'v21.0',
+    // Optional Facebook Login for Business configuration id (its permissions are defined in the Meta app).
+    facebookConfigId: process.env.META_FACEBOOK_CONFIG_ID,
     graphApiUrl: `https://graph.facebook.com/${process.env.META_GRAPH_VERSION || 'v21.0'}`,
     scopes: {
       facebook: process.env.META_FACEBOOK_SCOPES

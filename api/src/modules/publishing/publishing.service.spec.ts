@@ -148,4 +148,59 @@ describe('PublishingService (Facebook publishing)', () => {
     );
     expect(provider.publishPost).not.toHaveBeenCalled();
   });
+
+  describe('assisted sharing (Facebook personal account)', () => {
+    const asProfile = (doc: any) => {
+      doc.targets[0].accountId.platformAccountId = 'USER_1';
+      doc.targets[0].accountId.metadata = { connectionType: 'profile' };
+      return doc;
+    };
+
+    it('never calls the Facebook API; marks the target as awaiting the user and reminds them', async () => {
+      post = asProfile(makePost());
+      mockFind(post);
+
+      const saved = await service.publishPost(postId);
+
+      expect(provider.publishPost).not.toHaveBeenCalled();
+      expect(saved.targets[0].status).toBe(PostTargetStatus.AWAITING_SHARE);
+      expect(saved.status).toBe(PostStatus.AWAITING_SHARE);
+      expect(notificationsService.sendNotification).toHaveBeenCalledWith(
+        expect.objectContaining({ title: expect.stringMatching(/Ready to share on Facebook/), link: `/user/posts?share=${postId}` }),
+      );
+    });
+
+    it('marks an awaiting target as shared with an optional facebook.com link', async () => {
+      const doc: any = asProfile(makePost(PostTargetStatus.AWAITING_SHARE));
+      doc.targets[0].accountId = accountId; // not populated in this query
+      doc.markModified = jest.fn();
+      postModel.findOne.mockResolvedValue(doc);
+
+      const saved = await service.markTargetShared(postId.toString(), accountId.toString(), 'https://www.facebook.com/jane/posts/1');
+
+      expect(saved.targets[0]).toMatchObject({
+        status: PostTargetStatus.PUBLISHED,
+        externalPostUrl: 'https://www.facebook.com/jane/posts/1',
+      });
+      expect(saved.status).toBe(PostStatus.PUBLISHED);
+    });
+
+    it('rejects links that are not facebook.com', async () => {
+      const doc: any = makePost(PostTargetStatus.AWAITING_SHARE);
+      doc.targets[0].accountId = accountId;
+      postModel.findOne.mockResolvedValue(doc);
+
+      await expect(
+        service.markTargetShared(postId.toString(), accountId.toString(), 'https://evil.example.com/x'),
+      ).rejects.toThrow(/facebook.com link/);
+    });
+
+    it('refuses to mark a target that is not awaiting a share', async () => {
+      const doc: any = makePost(PostTargetStatus.FAILED);
+      doc.targets[0].accountId = accountId;
+      postModel.findOne.mockResolvedValue(doc);
+
+      await expect(service.markTargetShared(postId.toString(), accountId.toString())).rejects.toThrow(/waiting to be shared/);
+    });
+  });
 });

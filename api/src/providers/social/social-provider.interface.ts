@@ -9,6 +9,7 @@ import {
   AnalyticsParams,
   AnalyticsResult,
   AccountConnectedResult,
+  AuthorizationUrlOptions,
 } from './social-provider.types';
 
 export interface SocialProvider {
@@ -17,7 +18,7 @@ export interface SocialProvider {
   /**
    * Generates the OAuth authorization URL with CSRF state and redirectUri.
    */
-  getAuthorizationUrl(state: string, redirectUri?: string): string;
+  getAuthorizationUrl(state: string, redirectUri?: string, options?: AuthorizationUrlOptions): string;
 
   /**
    * Exchanges an authorization code for short/long-lived access tokens.

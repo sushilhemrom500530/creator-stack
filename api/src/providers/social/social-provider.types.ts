@@ -1,5 +1,15 @@
 import { SocialPlatform } from '../../modules/social-accounts/schemas/social-account.schema';
 
+/**
+ * How the consent screen is presented. `popup` asks the platform for its compact,
+ * popup-optimised dialog (Facebook's "Continue as …" window); `page` is a full-page redirect.
+ */
+export type OAuthDisplayMode = 'popup' | 'page';
+
+export interface AuthorizationUrlOptions {
+  display?: OAuthDisplayMode;
+}
+
 export interface TokenResult {
   accessToken: string;
   refreshToken?: string;
@@ -8,6 +18,18 @@ export interface TokenResult {
   tokenExpiresAt?: Date | null;
   scopes?: string[];
   metadata?: Record<string, any>;
+  /**
+   * Account identity already resolved during the code exchange. When present the service uses it
+   * instead of calling `getAccount(accessToken)` (e.g. a Facebook personal-account connection,
+   * whose user token cannot be read as a Page).
+   */
+  profile?: SocialProfile;
+  /**
+   * Further accounts authorized in the same login, connected alongside the primary one
+   * (e.g. the Facebook Pages a person shared while connecting their own Facebook account).
+   * Each entry must carry its own profile.
+   */
+  additionalAccounts?: TokenResult[];
 }
 
 export interface SocialProfile {
