@@ -60,6 +60,7 @@ describe('InboxService (Facebook Messenger)', () => {
       updateOne: jest.fn().mockResolvedValue({}),
     };
     messageModel = {
+      updateMany: jest.fn().mockResolvedValue({ modifiedCount: 1 }),
       exists: jest.fn().mockResolvedValue(null),
       create: jest.fn().mockImplementation(async (doc) => ({ _id: new Types.ObjectId(), ...doc })),
       findOneAndUpdate: jest.fn(),
@@ -202,7 +203,7 @@ describe('InboxService (Facebook Messenger)', () => {
       expect(notificationsService.sendGroupedNotification).not.toHaveBeenCalled();
     });
 
-    it('ignores read/delivery receipts', async () => {
+    it('stores read receipts without creating messages', async () => {
       const result = await service.ingestMessengerEvent(account, {
         sender: { id: 'PSID_1' },
         recipient: { id: 'PAGE_1' },
@@ -210,6 +211,7 @@ describe('InboxService (Facebook Messenger)', () => {
         read: { watermark: Date.now() },
       } as any);
       expect(result.stored).toBe(false);
+      expect(messageModel.updateMany).toHaveBeenCalledWith(expect.objectContaining({ socialAccountId: accountId, recipientId: "PSID_1", status: { $in: ["sent", "delivered"] } }), { $set: { status: "read" } });
       expect(conversationModel.findOneAndUpdate).not.toHaveBeenCalled();
     });
 
@@ -217,6 +219,24 @@ describe('InboxService (Facebook Messenger)', () => {
       expect(previewText('', [{ type: 'image', url: 'x' }])).toBe('📷 Sent a photo');
       expect(previewText('  hello  ', [])).toBe('hello');
     });
+  });
+
+  it('isolates live changes by workspace and denies unauthorized subscriptions', async () => {
+    const received = jest.fn();
+    const other = jest.fn();
+    const a = (await service.watchWorkspace(userId, workspaceId.toString())).subscribe(received);
+    const b = (await service.watchWorkspace(userId, new Types.ObjectId().toString())).subscribe(other);
+    await service.ingestMessengerEvent(account, inboundEvent());
+    expect(received).toHaveBeenCalledWith({ workspaceId: workspaceId.toString(), conversationId: conversationId.toString() });
+    expect(other).not.toHaveBeenCalled();
+    a.unsubscribe(); b.unsubscribe();
+    workspaceModel.exists.mockResolvedValue(null);
+    await expect(service.watchWorkspace(userId, workspaceId.toString())).rejects.toThrow('Workspace access denied');
+  });
+
+  it('does not downgrade read messages when delivery arrives late', async () => {
+    await service.ingestMessengerEvent(account, { sender: { id: 'PSID_1' }, recipient: { id: 'PAGE_1' }, timestamp: Date.now(), delivery: { watermark: Date.now() } });
+    expect(messageModel.updateMany).toHaveBeenCalledWith(expect.objectContaining({ status: { $in: ['sent'] }, direction: 'outbound', recipientId: 'PSID_1' }), { $set: { status: 'delivered' } });
   });
 
   describe('sendReply (reply from the dashboard)', () => {
@@ -229,7 +249,7 @@ describe('InboxService (Facebook Messenger)', () => {
       expect(message).toMatchObject({ platformMessageId: 'm_out_1', direction: MessageDirection.OUTBOUND, text: 'Yes, it is!' });
       expect(conversationModel.updateOne).toHaveBeenCalledWith(
         { _id: conversationId },
-        { $set: expect.objectContaining({ lastMessageDirection: MessageDirection.OUTBOUND, unreadCount: 0 }) },
+        { $set: expect.objectContaining({ lastMessageDirection: MessageDirection.OUTBOUND }) },
       );
     });
 
@@ -272,7 +292,7 @@ describe('InboxService (Facebook Messenger)', () => {
   it('markAsRead clears unread count and the grouped notification', async () => {
     conversation.unreadCount = 3;
     await service.markAsRead(userId, conversationId.toString());
-    expect(conversationModel.updateOne).toHaveBeenCalledWith({ _id: conversationId }, { $set: { unreadCount: 0 } });
+    expect(conversationModel.updateOne).toHaveBeenCalledWith({ _id: conversationId, unreadCount: conversation.unreadCount }, { $set: { unreadCount: 0 } });
     expect(notificationsService.markGroupAsRead).toHaveBeenCalledWith(userId, `messenger:${conversationId}`);
   });
 });

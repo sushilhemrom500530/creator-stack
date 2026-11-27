@@ -537,7 +537,7 @@ export interface InboxMessage {
   direction: 'inbound' | 'outbound';
   text: string;
   attachments: Array<{ type: string; url?: string; name?: string }>;
-  status: 'received' | 'sent' | 'failed';
+  status: 'received' | 'sent' | 'delivered' | 'read' | 'failed';
   sentAt: string;
   sentByUserId?: string | null;
 }
@@ -586,4 +586,29 @@ export async function ensureActiveWorkspaceId(): Promise<string> {
     return first;
   }
   return '';
+}
+
+/** Stream workspace updates using the existing bearer authentication. */
+export async function watchInbox(workspaceId: string, signal: AbortSignal, onEvent: (event: { type: string; conversationId?: string }) => void) {
+  const response = await fetch(API_BASE_URL + '/inbox/events?workspaceId=' + encodeURIComponent(workspaceId), {
+    headers: { Authorization: 'Bearer ' + getAuthToken(), Accept: 'text/event-stream' }, signal,
+  });
+  if (!response.ok || !response.body) throw new Error('Live inbox connection unavailable');
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true }).replace(/\r/g, '');
+      let boundary: number;
+      while ((boundary = buffer.indexOf('\n\n')) >= 0) {
+        const frame = buffer.slice(0, boundary);
+        buffer = buffer.slice(boundary + 2);
+        const data = frame.split('\n').filter((line) => line.startsWith('data:')).map((line) => line.slice(5).trim()).join('\n');
+        if (data) onEvent(JSON.parse(data));
+      }
+    }
+  } finally { reader.releaseLock(); }
 }

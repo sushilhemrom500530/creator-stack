@@ -1,3 +1,4 @@
+import { Subject, filter } from 'rxjs';
 import {
   BadRequestException,
   ForbiddenException,
@@ -70,6 +71,16 @@ export function previewText(text: string, attachments: MessageAttachment[]): str
 
 @Injectable()
 export class InboxService {
+  private readonly changes = new Subject<{ workspaceId: string; conversationId?: string }>();
+
+  async watchWorkspace(userId: string, workspaceId: string) {
+    await this.assertWorkspaceAccess(workspaceId, userId);
+    return this.changes.pipe(filter((event) => event.workspaceId === workspaceId));
+  }
+
+  private publishChange(workspaceId: Types.ObjectId, conversationId?: Types.ObjectId) {
+    this.changes.next({ workspaceId: workspaceId.toString(), conversationId: conversationId?.toString() });
+  }
   private readonly logger = new Logger(InboxService.name);
 
   constructor(
@@ -150,6 +161,19 @@ export class InboxService {
    * Idempotent: Meta retries deliveries and echoes our own sends, both are de-duplicated by `mid`.
    */
   async ingestMessengerEvent(account: SocialAccountDocument, event: MessengerEvent): Promise<IngestResult> {
+    if (event.read || event.delivery) {
+      const watermark = (event.read || event.delivery!).watermark;
+      if (!Number.isFinite(watermark) || watermark <= 0) return { stored: false, duplicate: false };
+      await this.messageModel.updateMany({
+        socialAccountId: account._id,
+        recipientId: event.sender.id,
+        direction: MessageDirection.OUTBOUND,
+        status: { $in: event.read ? [MessageStatus.SENT, MessageStatus.DELIVERED] : [MessageStatus.SENT] },
+        sentAt: { $lte: new Date(watermark) },
+      }, { $set: { status: event.read ? MessageStatus.READ : MessageStatus.DELIVERED } });
+      this.publishChange(account.workspaceId);
+      return { stored: false, duplicate: false };
+    }
     const normalized = this.normalizeEvent(account.platformAccountId, event);
     if (!normalized || !normalized.participantId) return { stored: false, duplicate: false };
 
@@ -211,6 +235,7 @@ export class InboxService {
       await this.conversationModel.updateOne({ _id: conversation._id }, update);
     }
 
+    this.publishChange(account.workspaceId, conversation._id as Types.ObjectId);
     if (!conversation.participantName) {
       await this.enrichParticipant(account, conversation);
     }
@@ -381,7 +406,12 @@ export class InboxService {
   async markAsRead(userId: string, conversationId: string): Promise<{ success: boolean }> {
     const conversation = await this.getConversationForUser(conversationId, userId);
     if (conversation.unreadCount > 0) {
-      await this.conversationModel.updateOne({ _id: conversation._id }, { $set: { unreadCount: 0 } });
+      // Preserve messages that arrived after this read began; concurrent reads must not subtract twice.
+      await this.conversationModel.updateOne(
+        { _id: conversation._id, unreadCount: conversation.unreadCount },
+        { $set: { unreadCount: 0 } },
+      );
+      this.publishChange(conversation.workspaceId, conversation._id as Types.ObjectId);
     }
     await this.notificationsService.markGroupAsRead(userId, `messenger:${conversation._id}`);
     return { success: true };
@@ -477,11 +507,11 @@ export class InboxService {
           lastMessageText: previewText(text, []),
           lastMessageAt: sentAt,
           lastMessageDirection: MessageDirection.OUTBOUND,
-          unreadCount: 0,
         },
       },
     );
 
+    this.publishChange(conversation.workspaceId, conversation._id as Types.ObjectId);
     return message;
   }
 

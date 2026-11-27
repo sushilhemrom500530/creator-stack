@@ -122,7 +122,7 @@ describe('FacebookClient', () => {
     await expect(client.subscribePageToWebhooks('PAGE', 'T')).resolves.toBe(true);
     const url = new URL(fetchMock.mock.calls[0][0]);
     expect(url.pathname).toBe('/v21.0/PAGE/subscribed_apps');
-    expect(url.searchParams.get('subscribed_fields')).toBe('messages,messaging_postbacks,message_echoes,feed');
+    expect(url.searchParams.get('subscribed_fields')).toBe('messages,messaging_postbacks,message_echoes,message_deliveries,message_reads,feed');
   });
 
   it('returns null instead of throwing when a Messenger profile is not accessible', async () => {

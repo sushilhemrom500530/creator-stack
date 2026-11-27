@@ -1,4 +1,5 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, HttpStatus, Param, Patch, Post, Query, Res, UseGuards } from '@nestjs/common';
+import type { Response } from 'express';
 import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { CurrentUser } from '../../common/decorators';
 import { JwtAuthGuard } from '../auth/guards';
@@ -11,6 +12,26 @@ import { ListConversationsDto, ListMessagesDto, SendMessageDto, SyncInboxDto } f
 @Controller('inbox')
 export class InboxController {
   constructor(private readonly inboxService: InboxService) {}
+
+  @Get('events')
+  async events(@CurrentUser('userId') userId: string, @Query('workspaceId') workspaceId: string, @Res() response: Response) {
+    const changes = await this.inboxService.watchWorkspace(userId, workspaceId);
+    response.setHeader('Content-Type', 'text/event-stream');
+    response.setHeader('Cache-Control', 'no-cache, no-transform');
+    response.setHeader('X-Accel-Buffering', 'no');
+    response.flushHeaders();
+    const write = (data: object) => response.write(`data: ${JSON.stringify(data)}\n\n`);
+    const subscription = changes.subscribe((event) => write({ type: 'change', ...event }));
+    write({ type: 'ready' });
+    const heartbeat = setInterval(() => write({ type: 'heartbeat' }), 15000);
+    // Reconnecting periodically revalidates JWT and workspace membership.
+    const expiry = setTimeout(() => response.end(), 60000);
+    response.on('close', () => {
+      subscription.unsubscribe();
+      clearInterval(heartbeat);
+      clearTimeout(expiry);
+    });
+  }
 
   @Get('conversations')
   @ApiOperation({ summary: 'List Messenger conversations for the workspace' })

@@ -18,6 +18,7 @@ import {
 import { FaFacebookMessenger } from "react-icons/fa6";
 import {
     inboxApi,
+    watchInbox,
     ensureActiveWorkspaceId,
     InboxAccount,
     InboxConversation,
@@ -100,6 +101,12 @@ function InboxInner() {
 
     const [draft, setDraft] = useState("");
     const [sending, setSending] = useState(false);
+    const [live, setLive] = useState(false);
+    const [awayFromLatest, setAwayFromLatest] = useState(false);
+    const sendLock = useRef(false);
+    const threadRequest = useRef(0);
+    const loadedThread = useRef<string | null>(null);
+    const drafts = useRef<Record<string, string>>({});
 
     const scrollRef = useRef<HTMLDivElement>(null);
     const stickToBottom = useRef(true);
@@ -172,12 +179,14 @@ function InboxInner() {
     // ── Active thread ──
     const loadThread = useCallback(
         async (conversationId: string, silent = false) => {
+            const requestId = ++threadRequest.current;
             if (!silent) setThreadLoading(true);
             try {
                 const res = await inboxApi.getMessages(conversationId, { limit: 50 });
-                if (conversationId !== currentThread.current) return;
+                if (conversationId !== currentThread.current || requestId !== threadRequest.current) return;
                 setActiveConversation(res.conversation);
-                if (!silent) setHasMore(res.hasMore);
+                if (!silent || loadedThread.current !== conversationId) setHasMore(res.hasMore);
+                loadedThread.current = conversationId;
                 setMessages((prev) => {
                     const pending = prev.filter((m) => m.pending && m.conversationId === conversationId);
                     if (!silent) return [...res.data, ...pending];
@@ -189,7 +198,7 @@ function InboxInner() {
                     return [...merged, ...pending];
                 });
 
-                if (res.conversation.unreadCount > 0) {
+                if (res.conversation.unreadCount > 0 && document.visibilityState === "visible" && document.hasFocus()) {
                     await inboxApi.markAsRead(conversationId);
                     setConversations((prev) => prev.map((c) => (c._id === conversationId ? { ...c, unreadCount: 0 } : c)));
                 }
@@ -204,6 +213,7 @@ function InboxInner() {
 
     useEffect(() => {
         currentThread.current = activeId;
+        loadedThread.current = null;
         setActiveConversation(null);
         setHasMore(false);
         if (!activeId) {
@@ -211,8 +221,9 @@ function InboxInner() {
             return;
         }
         stickToBottom.current = true;
+        setAwayFromLatest(false);
         setMessages([]);
-        setDraft("");
+        setDraft(drafts.current[activeId] || "");
         loadThread(activeId);
     }, [activeId, loadThread]);
 
@@ -232,6 +243,7 @@ function InboxInner() {
         const el = scrollRef.current;
         if (!el) return;
         stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+        setAwayFromLatest(!stickToBottom.current);
     };
 
     const loadOlder = async () => {
@@ -245,7 +257,10 @@ function InboxInner() {
             const res = await inboxApi.getMessages(activeId, { before: oldest.sentAt, beforeId: oldest._id, limit: 50 });
             if (currentThread.current !== activeId) return;
             stickToBottom.current = false;
-            setMessages((prev) => [...res.data, ...prev]);
+            setMessages((prev) => {
+                const known = new Set(prev.map((m) => m._id));
+                return [...res.data.filter((m) => !known.has(m._id)), ...prev];
+            });
             setHasMore(res.hasMore);
             requestAnimationFrame(() => {
                 if (el) el.scrollTop = el.scrollHeight - prevHeight;
@@ -271,12 +286,13 @@ function InboxInner() {
 
     const send = async () => {
         const text = draft.trim();
-        if (!activeId || !text || sending) return;
+        if (!activeId || !text || sendLock.current) return;
         if (!canReply) {
             message.warning("You can reply once this person messages your Page again (24-hour rule).");
             return;
         }
 
+        sendLock.current = true;
         const tempId = `pending-${Date.now()}`;
         const optimistic: UiMessage = {
             _id: tempId,
@@ -291,6 +307,7 @@ function InboxInner() {
         stickToBottom.current = true;
         setMessages((prev) => [...prev, optimistic]);
         setDraft("");
+        drafts.current[activeId] = "";
         setSending(true);
 
         try {
@@ -308,14 +325,21 @@ function InboxInner() {
                 ),
             );
         } catch (error: any) {
-            if (currentThread.current !== activeId) return;
+            if (currentThread.current !== activeId) {
+                drafts.current[activeId] = text + (drafts.current[activeId] ? "\n" + drafts.current[activeId] : "");
+                message.error(error.message || "Message could not be sent. Your draft was saved.");
+                return;
+            }
             setMessages((prev) => prev.filter((m) => m._id !== tempId));
-            setDraft(text); // never lose what the user typed
+            const restored = text + (drafts.current[activeId] ? "\n" + drafts.current[activeId] : "");
+            drafts.current[activeId] = restored;
+            setDraft(restored);
             message.error(error.message || "Message could not be sent.");
             if (/24 hours/i.test(error.message || "")) {
                 setActiveConversation((c) => (c ? { ...c, canReply: false } : c));
             }
         } finally {
+            sendLock.current = false;
             setSending(false);
         }
     };
@@ -356,6 +380,45 @@ function InboxInner() {
 
     const refreshList = useRef(loadConversations);
     useEffect(() => { refreshList.current = loadConversations; }, [loadConversations]);
+    useEffect(() => {
+        if (!workspaceId || !visible) return;
+        const controller = new AbortController();
+        let retry: ReturnType<typeof setTimeout>;
+        let refreshTimer: ReturnType<typeof setTimeout>;
+        let attempts = 0;
+        const refresh = () => {
+            clearTimeout(refreshTimer);
+            refreshTimer = setTimeout(() => {
+                void refreshList.current(true);
+                if (currentThread.current) void loadThread(currentThread.current, true);
+            }, 100);
+        };
+        const connect = async () => {
+            try {
+                await watchInbox(workspaceId, controller.signal, (event) => {
+                    if (controller.signal.aborted) return;
+                    if (event.type === 'ready') { setLive(true); attempts = 0; refresh(); }
+                    if (event.type === 'change') refresh();
+                });
+            } catch { /* Regular polling remains available while reconnecting. */ }
+            if (!controller.signal.aborted) {
+                setLive(false);
+                retry = setTimeout(connect, Math.min(30000, 1000 * 2 ** attempts++));
+            }
+        };
+        void connect();
+        window.addEventListener('focus', refresh);
+        window.addEventListener('online', refresh);
+        return () => {
+            controller.abort();
+            clearTimeout(retry);
+            clearTimeout(refreshTimer);
+            setLive(false);
+            window.removeEventListener('focus', refresh);
+            window.removeEventListener('online', refresh);
+        };
+    }, [workspaceId, visible, loadThread]);
+
     const pageId = selectedAccount?.connectionType === "page" && selectedAccount.status === "active" ? selectedAccount._id : "";
     const [syncError, setSyncError] = useState("");
     useEffect(() => {
@@ -413,6 +476,7 @@ function InboxInner() {
                         )}
                     </h1>
                     <p className="text-slate-500 text-sm mt-0.5">Facebook Messenger conversations with your Pages</p>
+                    <p role="status" className="text-xs text-slate-500 mt-1 flex items-center gap-1.5"><span className={`h-2 w-2 rounded-full ${live ? "bg-emerald-500" : "bg-amber-400"}`} />{live ? "Live updates connected" : "Connecting live updates; auto-refresh active"}</p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                     {accounts.length > 0 && (
@@ -593,10 +657,12 @@ function InboxInner() {
                                         {messages.length === 0 && (
                                             <p className="text-center text-xs text-slate-400 py-10">No messages in this conversation yet.</p>
                                         )}
-                                        {messages.map((m) => {
+                                        {messages.map((m, index) => {
                                             const out = m.direction === "outbound";
                                             return (
-                                                <div key={m._id} className={`flex ${out ? "justify-end" : "justify-start"}`}>
+                                                <div key={m._id}>
+                                                    {(index === 0 || new Date(messages[index - 1].sentAt).toDateString() !== new Date(m.sentAt).toDateString()) && <p className="text-center text-[11px] text-slate-400 py-4">{new Date(m.sentAt).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" })}</p>}
+                                                <div className={`flex ${out ? "justify-end" : "justify-start"}`}>
                                                     <div className={`max-w-[75%] ${out ? "items-end" : "items-start"} flex flex-col`}>
                                                         <div
                                                             className={`px-3.5 py-2 rounded-2xl text-sm whitespace-pre-wrap break-words ${out
@@ -624,8 +690,10 @@ function InboxInner() {
                                                         </div>
                                                         <span className="text-[10px] text-slate-400 mt-0.5 px-1">
                                                             {m.pending ? "Sending…" : new Date(m.sentAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                                                            {out && !m.pending && <span className="ml-1"> / {m.status === "read" ? "Seen" : m.status === "delivered" ? "Delivered" : m.status === "failed" ? "Failed" : "Sent"}</span>}
                                                         </span>
                                                     </div>
+                                                </div>
                                                 </div>
                                             );
                                         })}
@@ -633,6 +701,13 @@ function InboxInner() {
                                 )}
                             </div>
 
+                            {awayFromLatest && (
+                                <button className="btn self-center my-2 rounded-full border border-blue-100 bg-blue-50 px-4 py-1.5 text-xs font-semibold text-blue-700" onClick={() => {
+                                    stickToBottom.current = true;
+                                    setAwayFromLatest(false);
+                                    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
+                                }}>Jump to latest messages</button>
+                            )}
                             <div className="border-t border-slate-100 p-3 bg-white">
                                 {!canReply && !threadLoading ? (
                                     <div className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-xl p-3 flex items-start gap-2">
@@ -646,7 +721,13 @@ function InboxInner() {
                                     <div className="flex items-end gap-2">
                                         <textarea
                                             value={draft}
-                                            onChange={(e) => setDraft(e.target.value.slice(0, MAX_LENGTH))}
+                                            onChange={(e) => {
+                                                const value = e.target.value.slice(0, MAX_LENGTH);
+                                                setDraft(value);
+                                                if (activeId) drafts.current[activeId] = value;
+                                                e.target.style.height = "auto";
+                                                e.target.style.height = `${Math.min(e.target.scrollHeight, 128)}px`;
+                                            }}
                                             onKeyDown={onKeyDown}
                                             rows={1}
                                             placeholder="Write a reply…"

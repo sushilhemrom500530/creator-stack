@@ -8,6 +8,8 @@ export type MessageDocument = Message & Document;
 export enum MessageStatus {
   RECEIVED = 'received',
   SENT = 'sent',
+  DELIVERED = 'delivered',
+  READ = 'read',
   FAILED = 'failed',
 }
 
