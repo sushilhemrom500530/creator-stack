@@ -54,7 +54,7 @@ interface ConnectedAccount {
     username?: string;
     profilePictureUrl?: string;
     status: string;
-    metadata?: { connectionType?: "page" | "profile" };
+    metadata?: { connectionType?: "page" | "profile"; canPublish?: boolean };
 }
 
 interface MediaItem {
@@ -168,7 +168,8 @@ export default function CreatePostComponent() {
             const wsId = await ensureActiveWorkspaceId();
             setWorkspaceId(wsId);
             const list = await socialAccountsApi.getAccounts(wsId);
-            const supported = (list || []).filter((a: ConnectedAccount) => PLATFORM_META[a.platform]);
+            const supported = (list || []).filter((a: ConnectedAccount) => PLATFORM_META[a.platform] &&
+                !(a.platform === "facebook" && a.metadata?.connectionType === "page" && a.metadata.canPublish === false));
             setAccounts(supported);
             // Pre-select the main Facebook account (falling back to active Facebook Pages) so the common flow is one click.
             setSelectedAccountIds((prev) => {

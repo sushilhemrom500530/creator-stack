@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useState, useCallback, Suspense } from "react";
+import { useEffect, useState, Suspense } from "react";
 import Link from "next/link";
+import Image from "next/image";
 import { useSearchParams, useRouter, usePathname } from "next/navigation";
-import { Table, Input, Select, Tag, Popconfirm, App, Tooltip, Modal, Spin } from "antd";
+import { Table, Input, Select, Tag, Popconfirm, App, Tooltip, Modal } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import {
     PenSquare,
@@ -11,7 +12,6 @@ import {
     Filter,
     Eye,
     Calendar,
-    TrendingUp,
     CheckCircle2,
     Clock,
     AlertCircle,
@@ -23,10 +23,11 @@ import {
     Image as ImageIcon,
     RefreshCw,
     Send,
-    ExternalLink,
 } from "lucide-react";
-import { FaTwitter, FaLinkedin, FaFacebook, FaInstagram, FaThreads, FaWhatsapp } from "react-icons/fa6";
-import { postsApi, publishingApi, getActiveWorkspaceId } from "@/lib/api";
+import { FaTwitter, FaLinkedin, FaFacebook, FaInstagram, FaThreads, FaWhatsapp, FaYoutube, FaPinterest, FaTiktok } from "react-icons/fa6";
+import { postsApi, publishingApi } from "@/lib/api";
+import WorkspaceContent from "../shared/workspace-content";
+import { platformName } from "../calender/calendar-utils";
 import FacebookShareDialog, {
     toFacebookShareTarget,
     type FacebookShareTarget,
@@ -64,25 +65,27 @@ export interface PostRecord {
     tags?: string[];
 }
 
-function UserPostsInner() {
+const channels = ["all", "facebook", "instagram", "linkedin", "threads", "x", "tiktok", "pinterest", "youtube"];
+
+function UserPostsInner({ workspaceId }: { workspaceId: string }) {
     const { message } = App.useApp();
-    const [posts, setPosts] = useState<PostRecord[]>([]);
-    const [summary, setSummary] = useState({
-        total: 0,
-        drafts: 0,
-        scheduled: 0,
-        publishing: 0,
-        published: 0,
-        failed: 0,
-        awaitingShare: 0,
-    });
-    const [isLoading, setIsLoading] = useState(false);
+    const [result, setResult] = useState<{ key: string; posts: PostRecord[]; total: number; error?: string } | null>(null);
+    const [counts, setCounts] = useState<{ channel: string; values: Awaited<ReturnType<typeof postsApi.getSummary>> } | null>(null);
+    const [revision, setRevision] = useState(0);
+    const loadPosts = () => setRevision((value) => value + 1);
     const [searchTerm, setSearchTerm] = useState("");
-    const [channelFilter, setChannelFilter] = useState("all");
+    const searchParams = useSearchParams();
+    const router = useRouter();
+    const pathname = usePathname();
+    const selectedChannel = searchParams.get("platform") || "all";
+    const channelFilter = channels.includes(selectedChannel) ? selectedChannel : "all";
+    const setChannelFilter = (value: string) => {
+        setPage(1);
+        router.replace(value === "all" ? pathname : `${pathname}?platform=${value}`, { scroll: false });
+    };
     const [statusFilter, setStatusFilter] = useState("all");
     const [page, setPage] = useState(1);
     const [pageSize, setPageSize] = useState(10);
-    const [totalItems, setTotalItems] = useState(0);
 
     // Edit modal state
     const [editingPost, setEditingPost] = useState<PostRecord | null>(null);
@@ -91,47 +94,43 @@ function UserPostsInner() {
     const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
     const [shareTarget, setShareTarget] = useState<FacebookShareTarget | null>(null);
 
-    const workspaceId = getActiveWorkspaceId();
-
-    // Fetch live posts & summary
-    const loadPosts = useCallback(async () => {
-        setIsLoading(true);
-        try {
-            const [postsRes, summaryRes] = await Promise.allSettled([
-                postsApi.getPosts({
-                    workspaceId,
-                    status: statusFilter !== "all" ? statusFilter : undefined,
-                    platform: channelFilter !== "all" ? channelFilter : undefined,
-                    search: searchTerm || undefined,
-                    page,
-                    limit: pageSize,
-                }),
-                postsApi.getSummary(workspaceId),
-            ]);
-
-            if (postsRes.status === "fulfilled") {
-                setPosts(postsRes.value.data || []);
-                setTotalItems(postsRes.value.meta?.total || 0);
-            }
-
-            if (summaryRes.status === "fulfilled") {
-                setSummary({ awaitingShare: 0, ...summaryRes.value });
-            }
-        } catch (error: any) {
-            console.log("Error loading posts:", error.message);
-        } finally {
-            setIsLoading(false);
-        }
-    }, [workspaceId, statusFilter, channelFilter, searchTerm, page, pageSize]);
+    const [query, setQuery] = useState("");
+    const key = JSON.stringify([workspaceId, statusFilter, channelFilter, query, page, pageSize, revision]);
+    const isLoading = result?.key !== key;
+    const posts = result?.key === key ? result.posts : [];
+    const totalItems = result?.key === key ? result.total : 0;
+    const loadError = result?.key === key ? result.error : undefined;
+    const summary = counts?.channel === channelFilter ? counts.values : null;
+    useEffect(() => {
+        const timer = setTimeout(() => setQuery(searchTerm.trim()), 250);
+        return () => clearTimeout(timer);
+    }, [searchTerm]);
+    useEffect(() => {
+        let current = true;
+        postsApi.getPosts({
+            workspaceId, status: statusFilter === "all" ? undefined : statusFilter,
+            platform: channelFilter === "all" ? undefined : channelFilter,
+            search: query || undefined, page, limit: pageSize,
+        }).then(({ data, meta }) => {
+            if (!current) return;
+            setResult({ key, posts: data, total: meta.total });
+            if (page > Math.max(1, meta.totalPages)) setPage(Math.max(1, meta.totalPages));
+        }).catch((error: unknown) => {
+            if (!current) return;
+            setResult({ key, posts: [], total: 0, error: error instanceof Error ? error.message : "Could not load posts." });
+        });
+        return () => { current = false; };
+    }, [workspaceId, statusFilter, channelFilter, query, page, pageSize, key]);
 
     useEffect(() => {
-        loadPosts();
-    }, [loadPosts]);
+        let current = true;
+        postsApi.getSummary(workspaceId, channelFilter === "all" ? undefined : channelFilter)
+            .then((values) => { if (current) setCounts({ channel: channelFilter, values }); })
+            .catch(() => { if (current) setCounts(null); });
+        return () => { current = false; };
+    }, [workspaceId, channelFilter, revision]);
 
     // Deep link from the "Ready to share on Facebook" notification: /user/posts?share=<postId>
-    const searchParams = useSearchParams();
-    const router = useRouter();
-    const pathname = usePathname();
     const sharePostId = searchParams.get("share");
     useEffect(() => {
         if (!sharePostId) return;
@@ -140,12 +139,12 @@ function UserPostsInner() {
             .getPost(sharePostId)
             .then((post) => {
                 if (cancelled) return;
-                const awaiting = (post?.targets || []).find((t: PostTargetRecord) => t.status === "awaiting_share");
+                const awaiting = (post?.targets || []).find((t: PostTargetRecord) => t.status === "awaiting_share" && t.accountId);
                 if (awaiting) setShareTarget(toFacebookShareTarget(post, awaiting));
                 else message.info("This post has already been shared.");
             })
             .catch((error: unknown) => message.error(`Couldn't open the post: ${error instanceof Error ? error.message : 'unknown error'}`))
-            .finally(() => router.replace(pathname, { scroll: false }));
+            .finally(() => { if (!cancelled) router.replace(pathname, { scroll: false }); });
         return () => {
             cancelled = true;
         };
@@ -161,12 +160,14 @@ function UserPostsInner() {
             if (awaiting) {
                 message.info("Almost done — finish your post on Facebook.");
                 setShareTarget(toFacebookShareTarget(published, awaiting));
+            } else if (published.status === "published") {
+                message.success("Post published.");
             } else {
-                message.success("Post publishing process completed!");
+                message.warning("Some destinations could not be published. Open the post for details.");
             }
             loadPosts();
-        } catch (error: any) {
-            message.error(`Publishing failed: ${error.message}`);
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "Publishing failed.");
         } finally {
             setActionLoadingId(null);
         }
@@ -177,11 +178,14 @@ function UserPostsInner() {
         setActionLoadingId(`${postId}-${accountId}`);
         try {
             message.loading(`Retrying publish on ${platform.toUpperCase()}...`, 1.5);
-            await publishingApi.retryTarget(postId, accountId);
-            message.success(`${platform.toUpperCase()} target published successfully!`);
+            const updated = await publishingApi.retryTarget(postId, accountId) as PostRecord;
+            const target = updated.targets.find((t) => (typeof t.accountId === "string" ? t.accountId : t.accountId?._id) === accountId);
+            if (target?.status === "published") message.success(`Published to ${platformName(platform)}.`);
+            else if (target?.status === "awaiting_share") setShareTarget(toFacebookShareTarget(updated, target));
+            else message.error(target?.errorMessage || "Publishing did not complete.");
             loadPosts();
-        } catch (error: any) {
-            message.error(`Retry failed: ${error.message}`);
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "Retry failed.");
         } finally {
             setActionLoadingId(null);
         }
@@ -193,8 +197,8 @@ function UserPostsInner() {
             await postsApi.deletePost(id);
             message.success("Post deleted successfully");
             loadPosts();
-        } catch (error: any) {
-            message.error(`Delete failed: ${error.message}`);
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "Could not delete the post.");
         }
     };
 
@@ -213,8 +217,8 @@ function UserPostsInner() {
             message.success("Post updated successfully");
             setEditingPost(null);
             loadPosts();
-        } catch (error: any) {
-            message.error(`Update failed: ${error.message}`);
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "Could not update the post.");
         } finally {
             setIsSavingEdit(false);
         }
@@ -229,7 +233,7 @@ function UserPostsInner() {
 
     const renderPlatformBadge = (target: PostTargetRecord, record: PostRecord) => {
         const platform = target.platform?.toLowerCase();
-        const accountId = typeof target.accountId === 'object' ? target.accountId._id : target.accountId;
+        const accountId = typeof target.accountId === 'string' ? target.accountId : target.accountId?._id;
 
         let Icon = FaFacebook;
         let colorClasses = "border-blue-200 text-blue-600 bg-blue-50";
@@ -249,6 +253,12 @@ function UserPostsInner() {
         } else if (platform === "whatsapp") {
             Icon = FaWhatsapp;
             colorClasses = "border-emerald-200 text-emerald-600 bg-emerald-50";
+        } else if (platform === "youtube" || platform === "pinterest") {
+            Icon = platform === "youtube" ? FaYoutube : FaPinterest;
+            colorClasses = "border-rose-200 text-rose-700 bg-rose-50";
+        } else if (platform === "tiktok") {
+            Icon = FaTiktok;
+            colorClasses = "border-zinc-300 text-zinc-800 bg-zinc-50";
         }
 
         // Target Status Indicators
@@ -272,10 +282,12 @@ function UserPostsInner() {
         return (
             <Tooltip key={accountId || target.platform} title={statusTooltip}>
                 <div className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border shadow-xs ${colorClasses}`}>
-                    <Icon className="w-3.5 h-3.5" />
-                    <span className="capitalize">{platform}</span>
+                    <button onClick={() => setChannelFilter(platform)} aria-label={`Filter by ${platformName(platform)}`} className="inline-flex items-center gap-1.5">
+                        <Icon className="w-3.5 h-3.5" />
+                        {platformName(platform)}
+                    </button>
                     {statusDot}
-                    {target.status === "awaiting_share" && (
+                    {accountId && target.status === "awaiting_share" && (
                         <button
                             onClick={() => setShareTarget(toFacebookShareTarget(record, target))}
                             className="btn ml-1 px-1.5 py-0.5 rounded bg-[#1877F2] hover:bg-[#166FE5] text-white text-[10px] font-bold transition-all"
@@ -283,9 +295,10 @@ function UserPostsInner() {
                             Share
                         </button>
                     )}
-                    {target.status === "failed" && (
+                    {accountId && target.status === "failed" && (
                         <button
                             onClick={() => handleRetryTarget(record._id, accountId, target.platform)}
+                            disabled={actionLoadingId === `${record._id}-${accountId}`}
                             className="btn ml-1 px-1.5 py-0.5 rounded bg-rose-100 hover:bg-rose-200 text-rose-700 text-[10px] font-bold transition-all"
                         >
                             Retry
@@ -340,6 +353,8 @@ function UserPostsInner() {
                         <AlertCircle className="w-3.5 h-3.5" /> Failed
                     </Tag>
                 );
+            case "archived":
+                return <Tag>Archived</Tag>;
             default:
                 return null;
         }
@@ -356,7 +371,7 @@ function UserPostsInner() {
                 return (
                     <div className="w-14 h-11 rounded-xl bg-slate-900 border border-slate-700/80 overflow-hidden flex items-center justify-center shadow-inner group relative shrink-0">
                         {thumb ? (
-                            <img
+                            <Image unoptimized width={56} height={44}
                                 src={thumb}
                                 alt="Thumbnail"
                                 className="w-full h-full object-cover group-hover:scale-110 transition duration-300"
@@ -377,9 +392,9 @@ function UserPostsInner() {
             width: "35%",
             render: (content: string, record) => (
                 <div className="space-y-1">
-                    <h4 className="text-sm font-bold text-slate-800 line-clamp-1 hover:text-purple-600 transition cursor-pointer">
+                    <Link href={`/user/posts/view/${record._id}`} className="text-sm font-bold text-slate-800 line-clamp-2 hover:text-purple-600">
                         {content}
-                    </h4>
+                    </Link>
                     <div className="flex items-center gap-2">
                         <p className="text-slate-400 font-mono text-[11px] tracking-wide">
                             ID: {record._id.slice(-6).toUpperCase()}
@@ -424,7 +439,7 @@ function UserPostsInner() {
             key: "date",
             width: "14%",
             render: (_, record) => {
-                const date = record.scheduledAt || record.publishedAt || record.createdAt;
+                const date = record.publishedAt || record.scheduledAt || record.createdAt;
                 return (
                     <span className="text-xs text-slate-500 font-medium flex items-center gap-1.5">
                         <Calendar className="w-3.5 h-3.5 text-slate-400" />
@@ -440,6 +455,7 @@ function UserPostsInner() {
             width: "12%",
             render: (_, record) => (
                 <div className="flex items-center justify-end gap-1.5">
+                    <Tooltip title="View post"><Link href={`/user/posts/view/${record._id}`} aria-label="View post" className="btn rounded-lg bg-slate-100 p-2 text-slate-700"><Eye size={16} /></Link></Tooltip>
                     {/* Instant Publish / Retry All button */}
                     {(record.status === "draft" || record.status === "scheduled" || record.status === "failed" || record.status === "partially_published") && (
                         <Tooltip title={record.status === "failed" ? "Retry Publishing" : "Publish Now"}>
@@ -454,7 +470,7 @@ function UserPostsInner() {
                     )}
 
                     {/* Edit button */}
-                    {record.status !== "published" && (
+                    {record.status !== "published" && record.status !== "publishing" && (
                         <Tooltip title="Edit Post">
                             <button
                                 onClick={() => handleOpenEdit(record)}
@@ -469,7 +485,7 @@ function UserPostsInner() {
                     <Tooltip title="Delete Post">
                         <Popconfirm
                             title="Delete this post?"
-                            description="Are you sure you want to delete this post?"
+                            description="Remove this post from your workspace? Copies already published on social platforms stay live."
                             onConfirm={() => handleDelete(record._id)}
                             okText="Yes, Delete"
                             cancelText="Cancel"
@@ -491,10 +507,10 @@ function UserPostsInner() {
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 card p-6">
                 <div>
                     <h1 className="text-2xl font-bold text-slate-800 flex items-center gap-2">
-                        <PenSquare className="w-7 h-7 text-purple-600" /> Posts Management Studio
+                        <PenSquare className="w-7 h-7 text-purple-600" /> Posts
                     </h1>
                     <p className="text-slate-500 text-sm mt-1">
-                        Monitor omnichannel delivery, inspect platform errors, and trigger isolated retries.
+                        Manage your workspace posts and track publishing by account.
                     </p>
                 </div>
                 <div className="flex items-center gap-3">
@@ -504,7 +520,7 @@ function UserPostsInner() {
                         className="btn flex items-center gap-2 px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-sm font-medium transition-all"
                     >
                         <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
-                        Sync
+                        Refresh
                     </button>
                     <Link
                         href="/user/create-post"
@@ -520,7 +536,7 @@ function UserPostsInner() {
                 <div className="card p-5 flex items-center justify-between hover:-translate-y-1 transition-all">
                     <div>
                         <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Posts</p>
-                        <h3 className="text-2xl font-bold text-slate-800 mt-1">{summary.total}</h3>
+                        <h3 className="text-2xl font-bold text-slate-800 mt-1">{summary?.total ?? "—"}</h3>
                     </div>
                     <div className="w-10 h-10 rounded-xl bg-purple-50 text-purple-600 flex items-center justify-center font-bold">
                         <PenSquare className="w-5 h-5" />
@@ -530,7 +546,7 @@ function UserPostsInner() {
                 <div className="card p-5 flex items-center justify-between hover:-translate-y-1 transition-all">
                     <div>
                         <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Published</p>
-                        <h3 className="text-2xl font-bold text-emerald-600 mt-1">{summary.published}</h3>
+                        <h3 className="text-2xl font-bold text-emerald-600 mt-1">{summary?.published ?? "—"}</h3>
                     </div>
                     <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center font-bold">
                         <CheckCircle2 className="w-5 h-5" />
@@ -540,7 +556,7 @@ function UserPostsInner() {
                 <div className="card p-5 flex items-center justify-between hover:-translate-y-1 transition-all">
                     <div>
                         <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Scheduled</p>
-                        <h3 className="text-2xl font-bold text-blue-600 mt-1">{summary.scheduled}</h3>
+                        <h3 className="text-2xl font-bold text-blue-600 mt-1">{summary?.scheduled ?? "—"}</h3>
                     </div>
                     <div className="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center font-bold">
                         <Clock className="w-5 h-5" />
@@ -550,7 +566,7 @@ function UserPostsInner() {
                 <div className="card p-5 flex items-center justify-between hover:-translate-y-1 transition-all">
                     <div>
                         <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Failed / Issues</p>
-                        <h3 className="text-2xl font-bold text-rose-600 mt-1">{summary.failed}</h3>
+                        <h3 className="text-2xl font-bold text-rose-600 mt-1">{summary ? summary.failed + (summary.partiallyPublished ?? 0) : "—"}</h3>
                     </div>
                     <div className="w-10 h-10 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center font-bold">
                         <AlertCircle className="w-5 h-5" />
@@ -559,7 +575,7 @@ function UserPostsInner() {
             </div>
 
             {/* Assisted publishing: posts waiting for the user to share on Facebook */}
-            {summary.awaitingShare > 0 && statusFilter !== "awaiting_share" && (
+            {Boolean(summary?.awaitingShare) && summary && statusFilter !== "awaiting_share" && (
                 <div className="card p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border border-blue-200 bg-blue-50/60">
                     <div className="flex items-center gap-3">
                         <span className="w-9 h-9 rounded-xl bg-[#1877F2] text-white flex items-center justify-center shrink-0">
@@ -588,7 +604,7 @@ function UserPostsInner() {
                         <Filter className="w-4 h-4 text-purple-600" />
                         <h3 className="text-sm font-bold text-slate-800">Filter & Search</h3>
                         <span className="px-2 py-0.5 rounded-full bg-slate-100 text-[11px] font-semibold text-slate-600">
-                            {totalItems} total posts
+                            {isLoading ? "Loading…" : loadError ? "Unavailable" : `${totalItems} total posts`}
                         </span>
                     </div>
 
@@ -602,35 +618,30 @@ function UserPostsInner() {
                     )}
                 </div>
 
+                <nav aria-label="Filter posts by platform" className="flex flex-wrap gap-2">
+                    {channels.map((value) => <button key={value}
+                        aria-pressed={channelFilter === value}
+                        onClick={() => setChannelFilter(value)}
+                        className={`rounded-full px-3 py-1.5 text-sm font-medium ${channelFilter === value ? "bg-purple-600 text-white" : "bg-slate-100 text-slate-700 hover:bg-slate-200"}`}>
+                        {value === "all" ? "All posts" : platformName(value)}
+                    </button>)}
+                </nav>
                 <div className="flex flex-col md:flex-row items-center justify-between gap-4">
                     <Input
                         prefix={<Search className="w-4 h-4 text-slate-400 mr-2" />}
                         placeholder="Search posts by content or keyword..."
                         value={searchTerm}
-                        onChange={(e) => setSearchTerm(e.target.value)}
+                        aria-label="Search posts"
+                        onChange={(e) => { setSearchTerm(e.target.value); setPage(1); }}
                         className="w-full md:!w-96 h-10 rounded-xl border-slate-200 shadow-xs"
                         allowClear
                     />
 
                     <div className="flex flex-wrap items-center gap-3 w-full md:w-auto">
                         <Select
-                            value={channelFilter}
-                            onChange={(value) => setChannelFilter(value)}
-                            className="w-44 h-10"
-                            options={[
-                                { value: "all", label: "🌐 All Channels" },
-                                { value: "x", label: "𝕏 X (Twitter)" },
-                                { value: "linkedin", label: "💼 LinkedIn" },
-                                { value: "facebook", label: "📘 Facebook" },
-                                { value: "instagram", label: "📸 Instagram" },
-                                { value: "threads", label: "🧵 Threads" },
-                                { value: "whatsapp", label: "💬 WhatsApp" },
-                            ]}
-                        />
-
-                        <Select
                             value={statusFilter}
-                            onChange={(value) => setStatusFilter(value)}
+                            aria-label="Post status"
+                            onChange={(value) => { setStatusFilter(value); setPage(1); }}
                             className="w-44 h-10"
                             options={[
                                 { value: "all", label: "⚡ All Statuses" },
@@ -641,6 +652,7 @@ function UserPostsInner() {
                                 { value: "publishing", label: "🔄 Publishing" },
                                 { value: "draft", label: "📝 Draft" },
                                 { value: "failed", label: "❌ Failed" },
+                                { value: "archived", label: "Archived" },
                             ]}
                         />
                     </div>
@@ -649,7 +661,10 @@ function UserPostsInner() {
 
             {/* Ant Design Table */}
             <div className="card overflow-hidden">
+                {loadError && <div role="alert" className="p-4 text-rose-700">{loadError} <button onClick={loadPosts} className="underline">Retry</button></div>}
                 <Table
+                    scroll={{ x: 900 }}
+                    locale={{ emptyText: loadError ? "Posts could not be loaded." : "No posts match this selection." }}
                     columns={columns}
                     dataSource={posts}
                     rowKey="_id"
@@ -705,7 +720,7 @@ function UserPostsInner() {
 export default function UserPosts() {
     return (
         <Suspense fallback={<div className="p-8 text-center" />}>
-            <UserPostsInner />
+            <WorkspaceContent>{(id) => <UserPostsInner key={id} workspaceId={id} />}</WorkspaceContent>
         </Suspense>
     );
 }

@@ -1,6 +1,17 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsDateString, IsInt, IsNotEmpty, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
+import { IsBoolean, IsDateString, IsInt, IsMongoId, IsNotEmpty, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
+
+export class SyncInboxDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(4096)
+  after?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  includeHistory?: boolean;
+}
 
 export class ListConversationsDto {
   @ApiProperty({ example: '66a123456789abcdef123456' })
@@ -40,6 +51,10 @@ export class ListMessagesDto {
   @IsDateString()
   @IsOptional()
   before?: string;
+
+  @IsOptional()
+  @IsMongoId()
+  beforeId?: string;
 
   @ApiPropertyOptional({ default: 50 })
   @Type(() => Number)

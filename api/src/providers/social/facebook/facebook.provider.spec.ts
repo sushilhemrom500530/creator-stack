@@ -114,6 +114,13 @@ describe('FacebookProvider', () => {
       expect(result.metadata).toMatchObject({ connectionType: 'profile', missingPublishPermissions: [] });
     });
 
+    it('connects a messaging-only Page even when publishing access is absent', async () => {
+      oauth.fetchGrantedPermissions.mockResolvedValue(['pages_show_list', 'pages_read_engagement', 'pages_manage_metadata', 'pages_messaging']);
+      oauth.fetchManagedPages.mockResolvedValue([page('SUPPORT', ['MESSAGING'])]);
+      const result = await provider.exchangeCode('code');
+      expect(result.additionalAccounts?.[0]).toMatchObject({ metadata: { pageId: 'SUPPORT', canPublish: false } });
+    });
+
     it('still connects the main account when Pages cannot be listed', async () => {
       oauth.fetchManagedPages.mockRejectedValue(new Error('(#200) pages_show_list not granted'));
       const result = await provider.exchangeCode('code');

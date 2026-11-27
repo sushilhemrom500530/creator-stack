@@ -113,5 +113,6 @@ export const PostSchema = SchemaFactory.createForClass(Post);
 
 PostSchema.index({ workspaceId: 1, status: 1, isDeleted: 1 });
 PostSchema.index({ workspaceId: 1, scheduledAt: 1, isDeleted: 1 });
+PostSchema.index({ workspaceId: 1, publishedAt: 1, isDeleted: 1 });
 PostSchema.index({ workspaceId: 1, createdAt: -1, isDeleted: 1 });
 PostSchema.index({ 'targets.accountId': 1, isDeleted: 1 });

@@ -1,8 +1,23 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsDateString, IsEnum, IsInt, IsNotEmpty, IsOptional, IsString, Min } from 'class-validator';
+import { IsDateString, IsEnum, IsInt, IsMongoId, IsNotEmpty, IsOptional, IsString, Min } from 'class-validator';
 import { PostStatus } from '../schemas/post.schema';
 import { SocialPlatform } from '../../social-accounts/schemas/social-account.schema';
+
+export class CalendarQueryDto {
+  @IsMongoId()
+  workspaceId: string;
+
+  @IsDateString()
+  start: string;
+
+  @IsDateString()
+  end: string;
+
+  @IsOptional()
+  @IsMongoId()
+  after?: string;
+}
 
 export class PostFilterDto {
   @ApiProperty({ example: '66a123456789abcdef123456' })

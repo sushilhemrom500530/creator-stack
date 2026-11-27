@@ -15,6 +15,7 @@ export const DEFAULT_FACEBOOK_SCOPES = [
   'pages_show_list',
   'pages_read_engagement',
   'pages_manage_posts',
+  'read_insights',
   'pages_manage_metadata',
   'pages_messaging',
 ];

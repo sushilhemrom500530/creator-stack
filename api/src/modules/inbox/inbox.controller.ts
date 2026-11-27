@@ -3,7 +3,7 @@ import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger'
 import { CurrentUser } from '../../common/decorators';
 import { JwtAuthGuard } from '../auth/guards';
 import { InboxService } from './inbox.service';
-import { ListConversationsDto, ListMessagesDto, SendMessageDto } from './dto';
+import { ListConversationsDto, ListMessagesDto, SendMessageDto, SyncInboxDto } from './dto';
 
 @ApiTags('Inbox (Messenger)')
 @ApiBearerAuth()
@@ -14,8 +14,8 @@ export class InboxController {
 
   @Get('conversations')
   @ApiOperation({ summary: 'List Messenger conversations for the workspace' })
-  listConversations(@CurrentUser('userId') userId: string, @Query() dto: ListConversationsDto) {
-    return this.inboxService.listConversations(userId, dto);
+  async listConversations(@CurrentUser('userId') userId: string, @Query() dto: ListConversationsDto) {
+    return { data: await this.inboxService.listConversations(userId, dto) };
   }
 
   @Get('unread-count')
@@ -27,12 +27,12 @@ export class InboxController {
 
   @Get('conversations/:id/messages')
   @ApiOperation({ summary: 'Get messages of a conversation (oldest first, paginated backwards)' })
-  getMessages(
+  async getMessages(
     @CurrentUser('userId') userId: string,
     @Param('id') conversationId: string,
     @Query() dto: ListMessagesDto,
   ) {
-    return this.inboxService.getMessages(userId, conversationId, dto);
+    return { data: await this.inboxService.getMessages(userId, conversationId, dto) };
   }
 
   @Post('conversations/:id/messages')
@@ -55,7 +55,7 @@ export class InboxController {
   @Post('accounts/:accountId/sync')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Import recent Messenger conversations from Facebook' })
-  sync(@CurrentUser('userId') userId: string, @Param('accountId') accountId: string) {
-    return this.inboxService.syncFacebookConversations(userId, accountId);
+  sync(@CurrentUser('userId') userId: string, @Param('accountId') accountId: string, @Body() dto: SyncInboxDto) {
+    return this.inboxService.syncFacebookConversations(userId, accountId, dto);
   }
 }

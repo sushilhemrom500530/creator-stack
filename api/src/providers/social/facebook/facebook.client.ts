@@ -10,6 +10,8 @@ import {
   FacebookSendMessageResponse,
   FacebookUserProfile,
   FacebookConversationsResponse,
+  FacebookConversation,
+  FacebookMessagePage,
   FACEBOOK_PAGE_WEBHOOK_FIELDS,
 } from './facebook.types';
 import { FacebookGraphError } from './facebook.errors';
@@ -26,6 +28,7 @@ interface GraphRequestOptions {
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000;
+const MESSAGE_FIELDS = 'id,message,created_time,from,to,attachments{mime_type,name,image_data,video_data,file_url}';
 
 @Injectable()
 export class FacebookClient {
@@ -239,6 +242,47 @@ export class FacebookClient {
     }
   }
 
+  /** Engagement and Insights have separate permissions and can succeed independently. */
+  async getPostEngagement(postId: string, token: string, video: boolean) {
+    type CountEdge = { summary?: { total_count?: number } };
+    const metric = video ? 'total_video_views' : 'post_media_view';
+    const [engagement, insights] = await Promise.allSettled([
+      this.graphRequest<{ reactions?: CountEdge; like_reactions?: CountEdge; comments?: CountEdge; shares?: { count?: number } }>('GET', postId, {
+        accessToken: token,
+        query: { fields: [
+          'reactions.limit(0).summary(total_count)',
+          'reactions.type(LIKE).limit(0).summary(total_count).as(like_reactions)',
+          'comments.limit(0).summary(total_count)',
+          ...(postId.includes('_') ? ['shares'] : []),
+        ].join(',') },
+        fallbackError: 'Facebook could not return engagement for this post.',
+      }),
+      this.graphRequest<FacebookInsightsResponse>('GET', `${postId}/${video ? 'video_insights' : 'insights'}`, {
+        accessToken: token, query: { metric, period: 'lifetime' },
+        fallbackError: 'Facebook could not return views for this post.',
+      }),
+    ]);
+    const counts = engagement.status === 'fulfilled' ? engagement.value : undefined;
+    const views = insights.status === 'fulfilled' ? insights.value.data?.find((row) => row.name === metric)?.values?.[0]?.value : null;
+    const metrics = {
+      views: typeof views === 'number' ? views : null,
+      likes: counts?.like_reactions?.summary?.total_count ?? null,
+      reactions: counts?.reactions?.summary?.total_count ?? null,
+      comments: counts?.comments?.summary?.total_count ?? null,
+      shares: counts?.shares?.count ?? null,
+    };
+    const errors = [engagement, insights].flatMap((result) => result.status === 'rejected' ? [result.reason] : []);
+    let note: string | undefined;
+    if (errors.some((error) => error instanceof FacebookGraphError && error.requiresReauth)) {
+      note = 'Reconnect this Facebook Page to refresh its metrics.';
+    } else if (errors.some((error) => error instanceof FacebookGraphError && error.isPermissionError)) {
+      note = 'Facebook restricted access to some metrics. Check the Page permissions and Insights access.';
+    } else if (Object.values(metrics).some((value) => value === null)) {
+      note = 'Facebook did not return all metrics for this post.';
+    }
+    return { metrics, note };
+  }
+
   // ─────────────────────────────── Webhooks ───────────────────────────────
 
   /**
@@ -316,15 +360,33 @@ export class FacebookClient {
     pageAccessToken: string,
     limit = 25,
     messagesPerConversation = 20,
+    after?: string,
   ): Promise<FacebookConversationsResponse> {
     return this.graphRequest<FacebookConversationsResponse>('GET', `${pageId}/conversations`, {
       accessToken: pageAccessToken,
       query: {
-        platform: 'messenger',
+        platform: 'MESSENGER',
+        after,
         limit,
-        fields: `participants,updated_time,messages.limit(${messagesPerConversation}){id,message,created_time,from,to,attachments{mime_type,name,image_data,video_data,file_url}}`,
+        fields: `participants,updated_time,messages.limit(${messagesPerConversation}){${MESSAGE_FIELDS}}`,
       },
       fallbackError: 'Failed to load Messenger conversations.',
     });
+  }
+
+  async *conversationMessagePages(thread: FacebookConversation, token: string, includeHistory: boolean) {
+    let page = thread.messages;
+    const seen = new Set<string>();
+    while (page) {
+      yield page.data;
+      const after = page.paging?.cursors?.after;
+      if (!includeHistory || !page.paging?.next || !after || seen.has(after)) return;
+      seen.add(after);
+      page = await this.graphRequest<FacebookMessagePage>('GET', `${thread.id}/messages`, {
+        accessToken: token,
+        query: { fields: MESSAGE_FIELDS, after, limit: 100 },
+        fallbackError: 'Failed to load older Messenger messages.',
+      });
+    }
   }
 }

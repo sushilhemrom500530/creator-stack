@@ -33,10 +33,11 @@ export function extractErrorMessage(data: any, status: number): string {
 
 interface RequestOptions extends RequestInit {
   params?: Record<string, string | number | boolean | undefined>;
+  includeEnvelope?: boolean;
 }
 
 async function request<T>(endpoint: string, options: RequestOptions = {}): Promise<T> {
-  const { params, ...customConfig } = options;
+  const { params, includeEnvelope, ...customConfig } = options;
 
   let url = `${API_BASE_URL}${endpoint.startsWith('/') ? endpoint : `/${endpoint}`}`;
 
@@ -82,7 +83,7 @@ async function request<T>(endpoint: string, options: RequestOptions = {}): Promi
     throw new Error(extractErrorMessage(data, response.status));
   }
 
-  return (data?.data !== undefined ? data.data : data) as T;
+  return (!includeEnvelope && data?.data !== undefined ? data.data : data) as T;
 }
 
 export const api = {
@@ -149,18 +150,41 @@ export const socialAccountsApi = {
 };
 
 // Posts API Endpoints
+export interface FacebookTargetInsights {
+  accountId: string | null;
+  name: string;
+  note?: string;
+  metrics?: { views: number | null; likes: number | null; comments: number | null; reactions: number | null; shares: number | null };
+  videoViews?: boolean;
+}
+
+export interface CalendarEntry {
+  _id: string;
+  calendarAt: string;
+  preview: string;
+  status: 'draft' | 'scheduled' | 'publishing' | 'published' | 'partially_published' | 'awaiting_share' | 'failed' | 'archived';
+  platforms: string[];
+  userId: { _id: string; name?: string } | null;
+  isMine: boolean;
+}
+
 export const postsApi = {
+  getCalendar: (params: { workspaceId: string; start: string; end: string; after?: string }, signal?: AbortSignal) =>
+    request<{ entries: CalendarEntry[]; nextCursor: string | null }>('/posts/calendar', { params, signal }),
   createPost: (createDto: any) =>
     api.post<any>('/posts', createDto),
 
   getPosts: (params: { workspaceId: string; status?: string; platform?: string; search?: string; page?: number; limit?: number }) =>
-    api.get<{ data: any[]; meta: { total: number; page: number; limit: number; totalPages: number } }>('/posts', params),
+    request<{ data: any[]; meta: { total: number; page: number; limit: number; totalPages: number } }>('/posts', { params, includeEnvelope: true }),
 
-  getPost: (id: string) =>
-    api.get<any>(`/posts/${id}`),
+  getPost: (id: string, signal?: AbortSignal) =>
+    request<any>(`/posts/${id}`, { signal }),
 
-  getSummary: (workspaceId: string) =>
-    api.get<{ total: number; drafts: number; scheduled: number; publishing: number; published: number; failed: number; awaitingShare?: number }>('/posts/summary', { workspaceId }),
+  getSummary: (workspaceId: string, platform?: string) =>
+    api.get<{ total: number; drafts: number; scheduled: number; publishing: number; published: number; failed: number; awaitingShare?: number; partiallyPublished?: number }>('/posts/summary', { workspaceId, platform }),
+
+  getFacebookInsights: (id: string, signal?: AbortSignal) =>
+    request<{ targets: FacebookTargetInsights[] }>(`/posts/${id}/facebook-insights`, { signal }),
 
   updatePost: (id: string, updateDto: any) =>
     api.patch<any>(`/posts/${id}`, updateDto),
@@ -431,6 +455,7 @@ export const workspacesApi = {
   setActiveWorkspace: (id: string) => {
     if (typeof window !== 'undefined') {
       localStorage.setItem('active_workspace_id', id);
+      window.dispatchEvent(new Event('active-workspace-changed'));
     }
   },
 };
@@ -480,6 +505,7 @@ export const authApi = {
 // Inbox (Facebook Messenger) API Endpoints
 export interface InboxAccount {
   _id: string;
+  connectionType: 'page' | 'profile';
   accountName: string;
   platform: string;
   profilePictureUrl?: string;
@@ -527,7 +553,7 @@ export const inboxApi = {
   getUnreadCount: (workspaceId: string) =>
     api.get<{ unreadCount: number; unreadConversations: number }>('/inbox/unread-count', { workspaceId }),
 
-  getMessages: (conversationId: string, params?: { before?: string; limit?: number }) =>
+  getMessages: (conversationId: string, params?: { before?: string; beforeId?: string; limit?: number }) =>
     api.get<{ conversation: InboxConversation; data: InboxMessage[]; hasMore: boolean }>(
       `/inbox/conversations/${conversationId}/messages`,
       params,
@@ -539,8 +565,8 @@ export const inboxApi = {
   markAsRead: (conversationId: string) =>
     api.patch<{ success: boolean }>(`/inbox/conversations/${conversationId}/read`),
 
-  syncAccount: (accountId: string) =>
-    api.post<{ conversationsSynced: number; messagesImported: number }>(`/inbox/accounts/${accountId}/sync`),
+  syncAccount: (accountId: string, options: { after?: string; includeHistory?: boolean } = {}) =>
+    api.post<{ conversationsSynced: number; messagesImported: number; after?: string }>(`/inbox/accounts/${accountId}/sync`, options),
 };
 
 /**

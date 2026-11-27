@@ -81,7 +81,10 @@ function InboxInner() {
 
     const [workspaceId, setWorkspaceId] = useState("");
     const [accounts, setAccounts] = useState<InboxAccount[]>([]);
-    const [accountFilter, setAccountFilter] = useState<string | undefined>(undefined);
+    const [accountFilter, setAccountFilter] = useState("");
+    const [page, setPage] = useState(1);
+    const [totalPages, setTotalPages] = useState(0);
+    const [listError, setListError] = useState("");
     const [search, setSearch] = useState("");
     const [debouncedSearch, setDebouncedSearch] = useState("");
     const [conversations, setConversations] = useState<InboxConversation[]>([]);
@@ -100,11 +103,19 @@ function InboxInner() {
 
     const scrollRef = useRef<HTMLDivElement>(null);
     const stickToBottom = useRef(true);
+    const listRequest = useRef(0);
+    const currentThread = useRef(activeId);
+    const selectedAccount = accounts.find((account) => account._id === accountFilter);
+    const personal = selectedAccount?.connectionType === "profile";
 
     // Follow ?conversation= changes (e.g. clicking a notification while already on this page).
     const urlConversation = searchParams.get("conversation");
     useEffect(() => {
-        if (urlConversation && urlConversation !== activeId) setActiveId(urlConversation);
+        if (urlConversation && urlConversation !== activeId) {
+            currentThread.current = urlConversation;
+            setAccountFilter("all");
+            setActiveId(urlConversation);
+        }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [urlConversation]);
 
@@ -116,30 +127,40 @@ function InboxInner() {
     // ── Conversation list ──
     const loadConversations = useCallback(
         async (silent = false) => {
+            const requestId = ++listRequest.current;
             if (!silent) setListLoading(true);
             try {
                 const wsId = workspaceId || (await ensureActiveWorkspaceId());
-                if (!wsId) return;
+                if (requestId !== listRequest.current) return;
+                if (!wsId) throw new Error("Choose a workspace to open your inbox.");
                 if (!workspaceId) setWorkspaceId(wsId);
                 const res = await inboxApi.getConversations({
                     workspaceId: wsId,
-                    accountId: accountFilter,
+                    accountId: accountFilter && accountFilter !== "all" ? accountFilter : undefined,
                     search: debouncedSearch || undefined,
+                    page,
                     limit: 50,
                 });
-                setConversations(res.data || []);
-                setAccounts(res.accounts || []);
-            } catch (error: any) {
-                if (!silent) message.error(`Could not load conversations: ${error.message}`);
+                if (requestId !== listRequest.current) return;
+                setListError("");
+                setConversations(res.data);
+                setAccounts(res.accounts);
+                setTotalPages(res.meta.totalPages);
+                if (accountFilter !== "all" && !res.accounts.some((a) => a._id === accountFilter) && res.accounts.length) {
+                    setAccountFilter(currentThread.current ? "all" : (res.accounts.find((a) => a.connectionType === "page") || res.accounts[0])._id);
+                }
+            } catch (error) {
+                if (requestId === listRequest.current) setListError(error instanceof Error ? error.message : "Could not load conversations.");
             } finally {
-                if (!silent) setListLoading(false);
+                if (requestId === listRequest.current) setListLoading(false);
             }
         },
-        [workspaceId, accountFilter, debouncedSearch, message],
+        [workspaceId, accountFilter, debouncedSearch, page],
     );
 
     useEffect(() => {
         loadConversations();
+        return () => { listRequest.current++; };
     }, [loadConversations]);
 
     useEffect(() => {
@@ -154,8 +175,9 @@ function InboxInner() {
             if (!silent) setThreadLoading(true);
             try {
                 const res = await inboxApi.getMessages(conversationId, { limit: 50 });
+                if (conversationId !== currentThread.current) return;
                 setActiveConversation(res.conversation);
-                setHasMore(res.hasMore);
+                if (!silent) setHasMore(res.hasMore);
                 setMessages((prev) => {
                     const pending = prev.filter((m) => m.pending && m.conversationId === conversationId);
                     if (!silent) return [...res.data, ...pending];
@@ -174,15 +196,17 @@ function InboxInner() {
             } catch (error: any) {
                 if (!silent) message.error(`Could not load messages: ${error.message}`);
             } finally {
-                if (!silent) setThreadLoading(false);
+                if (!silent && currentThread.current === conversationId) setThreadLoading(false);
             }
         },
         [message],
     );
 
     useEffect(() => {
+        currentThread.current = activeId;
+        setActiveConversation(null);
+        setHasMore(false);
         if (!activeId) {
-            setActiveConversation(null);
             setMessages([]);
             return;
         }
@@ -218,7 +242,8 @@ function InboxInner() {
         const el = scrollRef.current;
         const prevHeight = el?.scrollHeight || 0;
         try {
-            const res = await inboxApi.getMessages(activeId, { before: oldest.sentAt, limit: 50 });
+            const res = await inboxApi.getMessages(activeId, { before: oldest.sentAt, beforeId: oldest._id, limit: 50 });
+            if (currentThread.current !== activeId) return;
             stickToBottom.current = false;
             setMessages((prev) => [...res.data, ...prev]);
             setHasMore(res.hasMore);
@@ -233,6 +258,7 @@ function InboxInner() {
     };
 
     const selectConversation = (id: string | null) => {
+        currentThread.current = id;
         setActiveId(id);
         const params = new URLSearchParams(searchParams.toString());
         if (id) params.set("conversation", id);
@@ -241,7 +267,7 @@ function InboxInner() {
     };
 
     // ── Sending ──
-    const canReply = activeConversation?.canReply ?? false;
+    const canReply = activeId === activeConversation?._id && activeConversation?.canReply;
 
     const send = async () => {
         const text = draft.trim();
@@ -269,6 +295,7 @@ function InboxInner() {
 
         try {
             const saved = await inboxApi.sendMessage(activeId, text);
+            if (currentThread.current !== activeId) return;
             setMessages((prev) => {
                 const withoutTemp = prev.filter((m) => m._id !== tempId);
                 return withoutTemp.some((m) => m._id === saved._id) ? withoutTemp : [...withoutTemp, saved];
@@ -281,6 +308,7 @@ function InboxInner() {
                 ),
             );
         } catch (error: any) {
+            if (currentThread.current !== activeId) return;
             setMessages((prev) => prev.filter((m) => m._id !== tempId));
             setDraft(text); // never lose what the user typed
             message.error(error.message || "Message could not be sent.");
@@ -300,18 +328,25 @@ function InboxInner() {
     };
 
     const syncFromFacebook = async () => {
-        const targets = accountFilter ? accounts.filter((a) => a._id === accountFilter) : accounts;
+        const targets = accounts.filter((a) => a.connectionType === "page" && (accountFilter === "all" || a._id === accountFilter));
         if (targets.length === 0) return;
         setSyncing(true);
         try {
             let imported = 0;
             for (const acc of targets) {
-                const res = await inboxApi.syncAccount(acc._id);
-                imported += res.messagesImported;
+                const seen = new Set<string>();
+                let after: string | undefined;
+                do {
+                    const res = await inboxApi.syncAccount(acc._id, { after, includeHistory: true });
+                    imported += res.messagesImported;
+                    after = res.after;
+                    if (after && seen.has(after)) break;
+                    if (after) seen.add(after);
+                } while (after);
             }
             message.success(imported > 0 ? `Imported ${imported} message${imported > 1 ? "s" : ""} from Facebook` : "Inbox is up to date");
-            await loadConversations(true);
-            if (activeId) await loadThread(activeId, true);
+            await refreshList.current(true);
+            if (currentThread.current) await loadThread(currentThread.current, true);
         } catch (error: any) {
             message.error(error.message || "Sync failed.");
         } finally {
@@ -319,12 +354,42 @@ function InboxInner() {
         }
     };
 
-    const accountIssues = useMemo(() => accounts.filter((a) => !a.messagingEnabled || a.messagingIssue), [accounts]);
+    const refreshList = useRef(loadConversations);
+    useEffect(() => { refreshList.current = loadConversations; }, [loadConversations]);
+    const pageId = selectedAccount?.connectionType === "page" && selectedAccount.status === "active" ? selectedAccount._id : "";
+    const [syncError, setSyncError] = useState("");
+    useEffect(() => {
+        setSyncError("");
+        if (!pageId || !visible) return;
+        let cancelled = false;
+        let busy = false;
+        const refreshPage = async () => {
+            if (busy) return;
+            busy = true;
+            try {
+                await inboxApi.syncAccount(pageId);
+                if (!cancelled) {
+                    setSyncError("");
+                    await refreshList.current(true);
+                    if (currentThread.current) await loadThread(currentThread.current, true);
+                }
+            } catch (error) {
+                if (!cancelled) setSyncError(error instanceof Error ? error.message : "Could not sync Facebook messages.");
+            } finally {
+                busy = false;
+            }
+        };
+        void refreshPage();
+        const timer = setInterval(refreshPage, 60_000);
+        return () => { cancelled = true; clearInterval(timer); };
+    }, [pageId, visible, loadThread]);
+
+    const accountIssues = useMemo(() => accounts.filter((a) => a.connectionType === "page" && (!selectedAccount || selectedAccount._id === a._id) && (!a.messagingEnabled || a.messagingIssue)), [accounts, selectedAccount]);
     const totalUnread = conversations.reduce((sum, c) => sum + (c.unreadCount || 0), 0);
     const windowLeft = replyWindowLeft(activeConversation?.lastInboundAt);
 
     // ── Render ──
-    if (!listLoading && accounts.length === 0) {
+    if (!listLoading && !listError && accounts.length === 0) {
         return (
             <div className="card p-10 text-center space-y-3 max-w-xl mx-auto mt-6">
                 <FaFacebookMessenger className="w-10 h-10 mx-auto text-blue-600" />
@@ -342,36 +407,54 @@ function InboxInner() {
             <div className="card p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                 <div>
                     <h1 className="text-xl font-bold text-slate-800 flex items-center gap-2">
-                        <MessageCircle className="w-6 h-6 text-primary" /> Inbox
+                        <FaFacebookMessenger className="w-6 h-6 text-blue-600" /> Messenger inbox
                         {totalUnread > 0 && (
                             <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-primary text-white">{totalUnread} unread</span>
                         )}
                     </h1>
                     <p className="text-slate-500 text-sm mt-0.5">Facebook Messenger conversations with your Pages</p>
                 </div>
-                <div className="flex items-center gap-2">
-                    {accounts.length > 1 && (
+                <div className="flex flex-wrap items-center gap-2">
+                    {accounts.length > 0 && (
                         <Select
-                            allowClear
-                            placeholder="All Pages"
-                            value={accountFilter}
-                            onChange={(v) => setAccountFilter(v)}
-                            options={accounts.map((a) => ({ value: a._id, label: a.accountName }))}
-                            style={{ minWidth: 180 }}
+                            aria-label="Facebook inbox account"
+                            value={accountFilter || undefined}
+                            placeholder="Choose a Facebook account"
+                            onChange={(id) => {
+                                listRequest.current++;
+                                selectConversation(null);
+                                setAccountFilter(id);
+                                setSearch("");
+                                setDebouncedSearch("");
+                                setConversations([]);
+                                setPage(1);
+                            }}
+                            options={[
+                                ...(accounts.filter((a) => a.connectionType === "page").length > 1 || accountFilter === "all" ? [{ value: "all", label: "All Pages" }] : []),
+                                ...accounts.map((a) => ({ value: a._id, label: `${a.accountName} · ${a.connectionType === "profile" ? "Personal profile" : "Page"}` })),
+                            ]}
+                            className="min-w-44 max-w-full"
                         />
                     )}
-                    <button
-                        onClick={syncFromFacebook}
-                        disabled={syncing}
-                        title="Import recent conversations from Facebook"
-                        className="btn flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold disabled:opacity-60"
-                    >
-                        {syncing ? <RefreshCw className="w-4 h-4 animate-spin" /> : <CloudDownload className="w-4 h-4" />}
-                        Sync from Facebook
-                    </button>
+                    {!personal && accounts.some((a) => a.connectionType === "page") && (
+                        <button
+                            onClick={syncFromFacebook}
+                            disabled={syncing}
+                            title="Import available conversation history from Facebook"
+                            className="btn flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold disabled:opacity-60"
+                        >
+                            {syncing ? <RefreshCw className="w-4 h-4 animate-spin" /> : <CloudDownload className="w-4 h-4" />}
+                            Sync from Facebook
+                        </button>
+                    )}
                 </div>
             </div>
 
+            {(listError || syncError) && (
+                <div role="alert" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">
+                    {listError || syncError} {listError && <button onClick={() => loadConversations()} className="underline">Try again</button>}
+                </div>
+            )}
             {accountIssues.length > 0 && (
                 <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-800 flex items-start gap-2">
                     <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -383,15 +466,25 @@ function InboxInner() {
                 </div>
             )}
 
-            <div className="card overflow-hidden grid grid-cols-1 md:grid-cols-[320px_1fr] h-[calc(100vh-280px)] min-h-[480px]">
+            {personal ? (
+                <div className="card flex flex-col items-center text-center gap-3 px-5 py-12">
+                    <Avatar name={selectedAccount.accountName} url={selectedAccount.profilePictureUrl} size={56} />
+                    <h2 className="font-semibold">{selectedAccount.accountName}</h2>
+                    <p className="text-sm text-slate-600 max-w-md">Read personal chats in Messenger. To receive and reply here, connect a Facebook Page you manage and grant messaging access.</p>
+                    <a href="https://www.facebook.com/messages/" target="_blank" rel="noopener noreferrer" className="rounded-full bg-blue-600 px-5 py-2 text-sm font-semibold text-white">Open Messenger</a>
+                    <Link href="/user/connected-accounts" className="text-sm text-blue-700 underline">Manage Facebook Pages</Link>
+                </div>
+            ) : (
+            <div className="card overflow-hidden grid grid-cols-1 md:grid-cols-[minmax(260px,32%)_minmax(0,1fr)] h-[calc(100dvh-250px)] min-h-[460px]">
                 {/* Conversation list */}
                 <div className={`border-r border-slate-100 flex flex-col min-h-0 ${activeId ? "hidden md:flex" : "flex"}`}>
                     <div className="p-3 border-b border-slate-100">
+                        <h2 className="mb-3 px-1 text-xl font-bold text-slate-900">Chats</h2>
                         <div className="relative">
                             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                             <input
                                 value={search}
-                                onChange={(e) => setSearch(e.target.value)}
+                                onChange={(e) => { setSearch(e.target.value); setPage(1); }}
                                 placeholder="Search conversations"
                                 aria-label="Search conversations"
                                 className="w-full pl-9 pr-3 py-2 rounded-lg bg-slate-50 border border-slate-200 text-sm focus:outline-none focus:border-primary"
@@ -417,7 +510,8 @@ function InboxInner() {
                                     <button
                                         key={c._id}
                                         onClick={() => selectConversation(c._id)}
-                                        className={`w-full text-left px-3 py-3 flex items-start gap-3 border-b border-slate-50 transition ${active ? "bg-primary/10" : "hover:bg-slate-50"}`}
+                                        aria-pressed={active}
+                                        className={`w-full text-left px-3 py-3 flex items-start gap-3 rounded-xl transition ${active ? "bg-blue-50" : "hover:bg-slate-50"}`}
                                     >
                                         <Avatar name={c.participantName} url={c.participantAvatarUrl} />
                                         <div className="min-w-0 flex-1">
@@ -447,6 +541,13 @@ function InboxInner() {
                             })
                         )}
                     </div>
+                    {totalPages > 1 && (
+                        <div className="flex justify-between items-center px-3 py-2 border-t text-xs">
+                            <button disabled={page === 1} onClick={() => setPage(page - 1)} className="text-blue-700 disabled:text-slate-400">Previous</button>
+                            <span>{page} / {totalPages}</span>
+                            <button disabled={page >= totalPages} onClick={() => setPage(page + 1)} className="text-blue-700 disabled:text-slate-400">Next</button>
+                        </div>
+                    )}
                 </div>
 
                 {/* Thread */}
@@ -473,7 +574,7 @@ function InboxInner() {
                                 </div>
                             </div>
 
-                            <div ref={scrollRef} onScroll={onThreadScroll} className="flex-1 overflow-y-auto px-4 py-4 space-y-2 bg-slate-50/50">
+                            <div ref={scrollRef} onScroll={onThreadScroll} className="flex-1 overflow-y-auto px-4 py-4 space-y-2 bg-white">
                                 {threadLoading ? (
                                     <div className="flex justify-center py-10"><Spin /></div>
                                 ) : (
@@ -499,8 +600,8 @@ function InboxInner() {
                                                     <div className={`max-w-[75%] ${out ? "items-end" : "items-start"} flex flex-col`}>
                                                         <div
                                                             className={`px-3.5 py-2 rounded-2xl text-sm whitespace-pre-wrap break-words ${out
-                                                                ? "bg-primary text-white rounded-br-md"
-                                                                : "bg-white border border-slate-200 text-slate-800 rounded-bl-md"
+                                                                ? "bg-blue-600 text-white rounded-br-md"
+                                                                : "bg-slate-100 text-slate-900 rounded-bl-md"
                                                                 } ${m.pending ? "opacity-60" : ""}`}
                                                         >
                                                             {m.text}
@@ -548,15 +649,15 @@ function InboxInner() {
                                             onChange={(e) => setDraft(e.target.value.slice(0, MAX_LENGTH))}
                                             onKeyDown={onKeyDown}
                                             rows={1}
-                                            placeholder="Write a reply… (Enter to send, Shift+Enter for new line)"
+                                            placeholder="Write a reply…"
                                             aria-label="Reply message"
-                                            className="flex-1 resize-none max-h-32 px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:border-primary"
+                                            className="flex-1 resize-none max-h-32 px-4 py-2.5 rounded-3xl bg-slate-100 text-sm focus:outline-blue-500"
                                         />
                                         <button
                                             onClick={send}
-                                            disabled={!draft.trim() || sending}
+                                            disabled={!canReply || !draft.trim() || sending}
                                             aria-label="Send"
-                                            className="btn p-3 rounded-xl bg-primary text-white hover:bg-primary/90 disabled:opacity-50"
+                                            className="btn p-3 rounded-full bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50"
                                         >
                                             {sending ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
                                         </button>
@@ -570,6 +671,7 @@ function InboxInner() {
                     )}
                 </div>
             </div>
+            )}
         </div>
     );
 }

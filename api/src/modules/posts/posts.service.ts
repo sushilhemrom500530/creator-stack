@@ -10,7 +10,7 @@ import {
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { Post, PostDocument, PostStatus, PostTargetStatus } from './schemas/post.schema';
-import { CreatePostDto, UpdatePostDto, PostFilterDto } from './dto';
+import { CalendarQueryDto, CreatePostDto, UpdatePostDto, PostFilterDto } from './dto';
 import { Workspace, WorkspaceDocument } from '../workspaces/schemas/workspace.schema';
 import {
   SocialAccount,
@@ -75,6 +75,44 @@ export class PostsService {
       throw new ForbiddenException('Workspace access denied.');
     }
     return workspace;
+  }
+
+  async calendar(userId: string, dto: CalendarQueryDto) {
+    const start = new Date(dto.start);
+    const end = new Date(dto.end);
+    const duration = end.getTime() - start.getTime();
+    // A six-week calendar grid can cross a daylight-saving change.
+    if (!Number.isFinite(duration) || duration <= 0 || duration > 43 * 86_400_000) {
+      throw new BadRequestException('Choose a calendar range of up to six weeks.');
+    }
+    await this.verifyWorkspaceAccess(dto.workspaceId, userId);
+    const range = { $gte: start, $lt: end };
+    const pageSize = 100;
+    const entries = await this.postModel.aggregate([
+      { $match: {
+        workspaceId: new Types.ObjectId(dto.workspaceId),
+        isDeleted: false,
+        ...(dto.after ? { _id: { $gt: new Types.ObjectId(dto.after) } } : {}),
+        $or: [{ scheduledAt: range }, { publishedAt: range }, { createdAt: range }],
+      } },
+      { $addFields: { calendarAt: { $cond: [
+        { $eq: ['$status', PostStatus.DRAFT] }, '$createdAt',
+        { $ifNull: ['$publishedAt', { $ifNull: ['$scheduledAt', '$createdAt'] }] },
+      ] } } },
+      { $match: { calendarAt: range } },
+      { $sort: { _id: 1 } },
+      { $limit: pageSize + 1 },
+      { $project: {
+        calendarAt: 1, status: 1, userId: 1,
+        preview: { $substrCP: [{ $ifNull: ['$baseContent', ''] }, 0, 180] },
+        platforms: { $setUnion: [{ $ifNull: ['$targets.platform', []] }, []] },
+        isMine: { $eq: ['$userId', new Types.ObjectId(userId)] },
+      } },
+    ]);
+    const more = entries.length > pageSize;
+    if (more) entries.pop();
+    await this.postModel.populate(entries, { path: 'userId', select: 'name' });
+    return { entries, nextCursor: more ? entries[entries.length - 1]._id.toString() : null };
   }
 
   /**
@@ -258,7 +296,7 @@ export class PostsService {
     }
 
     if (filterDto.search) {
-      query.baseContent = { $regex: filterDto.search, $options: 'i' };
+      query.baseContent = { $regex: filterDto.search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' };
     }
 
     if (filterDto.startDate || filterDto.endDate) {
@@ -276,7 +314,7 @@ export class PostsService {
         .find(query)
         .populate('targets.accountId', 'accountName username platform profilePictureUrl status')
         .populate('userId', 'name email avatar')
-        .sort({ createdAt: -1 })
+        .sort({ createdAt: -1, _id: -1 })
         .skip(skip)
         .limit(limit)
         .exec(),
@@ -298,6 +336,7 @@ export class PostsService {
    * Retrieves single post details by ID.
    */
   async findOne(id: string, userId: string): Promise<PostDocument> {
+    assertObjectId(id, 'post id');
     const post = await this.postModel
       .findOne({ _id: new Types.ObjectId(id), isDeleted: false })
       .populate('targets.accountId', 'accountName username platform profilePictureUrl status')
@@ -363,29 +402,25 @@ export class PostsService {
   /**
    * Summarizes post stats for the dashboard.
    */
-  async getSummary(workspaceId: string, userId: string) {
+  async getSummary(workspaceId: string, userId: string, platform?: SocialPlatform) {
     await this.verifyWorkspaceAccess(workspaceId, userId);
 
     const wsObjectId = new Types.ObjectId(workspaceId);
 
-    const [total, drafts, scheduled, publishing, published, failed, awaitingShare] = await Promise.all([
-      this.postModel.countDocuments({ workspaceId: wsObjectId, isDeleted: false }),
-      this.postModel.countDocuments({ workspaceId: wsObjectId, status: PostStatus.DRAFT, isDeleted: false }),
-      this.postModel.countDocuments({ workspaceId: wsObjectId, status: PostStatus.SCHEDULED, isDeleted: false }),
-      this.postModel.countDocuments({ workspaceId: wsObjectId, status: PostStatus.PUBLISHING, isDeleted: false }),
-      this.postModel.countDocuments({ workspaceId: wsObjectId, status: PostStatus.PUBLISHED, isDeleted: false }),
-      this.postModel.countDocuments({ workspaceId: wsObjectId, status: PostStatus.FAILED, isDeleted: false }),
-      this.postModel.countDocuments({ workspaceId: wsObjectId, status: PostStatus.AWAITING_SHARE, isDeleted: false }),
+    const counts = await this.postModel.aggregate<{ _id: PostStatus; count: number }>([
+      { $match: { workspaceId: wsObjectId, isDeleted: false, ...(platform ? { 'targets.platform': platform } : {}) } },
+      { $group: { _id: '$status', count: { $sum: 1 } } },
     ]);
-
+    const byStatus = new Map(counts.map((row) => [row._id, row.count]));
     return {
-      total,
-      drafts,
-      scheduled,
-      publishing,
-      published,
-      failed,
-      awaitingShare,
+      total: counts.reduce((sum, row) => sum + row.count, 0),
+      drafts: byStatus.get(PostStatus.DRAFT) ?? 0,
+      scheduled: byStatus.get(PostStatus.SCHEDULED) ?? 0,
+      publishing: byStatus.get(PostStatus.PUBLISHING) ?? 0,
+      published: byStatus.get(PostStatus.PUBLISHED) ?? 0,
+      failed: byStatus.get(PostStatus.FAILED) ?? 0,
+      awaitingShare: byStatus.get(PostStatus.AWAITING_SHARE) ?? 0,
+      partiallyPublished: byStatus.get(PostStatus.PARTIALLY_PUBLISHED) ?? 0,
     };
   }
 

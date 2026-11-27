@@ -13,7 +13,8 @@ import {
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { PostsService } from './posts.service';
-import { CreatePostDto, UpdatePostDto, PostFilterDto } from './dto';
+import { FacebookPostInsightsService } from './facebook-post-insights.service';
+import { CalendarQueryDto, CreatePostDto, UpdatePostDto, PostFilterDto } from './dto';
 import { CurrentUser } from '../../common/decorators';
 import { JwtAuthGuard } from '../auth/guards';
 
@@ -22,7 +23,7 @@ import { JwtAuthGuard } from '../auth/guards';
 @UseGuards(JwtAuthGuard)
 @Controller('posts')
 export class PostsController {
-  constructor(private readonly postsService: PostsService) {}
+  constructor(private readonly postsService: PostsService, private readonly insights: FacebookPostInsightsService) {}
 
   /**
    * Create a new Post
@@ -44,10 +45,16 @@ export class PostsController {
   @ApiOperation({ summary: 'Get post counts summary (draft, scheduled, published, failed)' })
   @ApiQuery({ name: 'workspaceId', required: true })
   getSummary(
-    @Query('workspaceId') workspaceId: string,
+    @Query() query: PostFilterDto,
     @CurrentUser('userId') userId: string,
   ) {
-    return this.postsService.getSummary(workspaceId, userId);
+    return this.postsService.getSummary(query.workspaceId, userId, query.platform);
+  }
+
+  @Get('calendar')
+  @ApiOperation({ summary: 'List workspace calendar entries within a half-open date range' })
+  calendar(@CurrentUser('userId') userId: string, @Query() dto: CalendarQueryDto) {
+    return this.postsService.calendar(userId, dto);
   }
 
   /**
@@ -72,6 +79,12 @@ export class PostsController {
     @CurrentUser('userId') userId: string,
   ) {
     return this.postsService.findOne(id, userId);
+  }
+
+  @Get(':id/facebook-insights')
+  @ApiOperation({ summary: 'Fetch engagement for the Facebook Page publications of a workspace post' })
+  facebookInsights(@Param('id') id: string, @CurrentUser('userId') userId: string) {
+    return this.insights.forPost(id, userId);
   }
 
   /**

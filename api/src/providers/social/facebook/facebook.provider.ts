@@ -100,17 +100,21 @@ export class FacebookProvider implements SocialProvider {
       : [];
     const publishablePages =
       missingPublishPermissions.length === 0 ? (pages || []).filter((p) => this.canPublishToPage(p)) : [];
+    const connectedPages = (pages || []).filter((page) => publishablePages.includes(page) || (
+      page.access_token && granted?.includes('pages_read_engagement') && missingMessagingPermissions.length === 0 &&
+      (!page.tasks || page.tasks.includes('MESSAGING'))
+    ));
     const discoveredPages = (pages || []).map((p) => ({
       id: p.id,
       name: p.name,
       category: p.category,
       picture: p.picture?.data?.url,
       fanCount: p.fan_count || p.followers_count || 0,
-      connected: publishablePages.some((pp) => pp.id === p.id),
+      connected: connectedPages.includes(p),
     }));
 
-    // 3. One additional connection per Page the person can post to.
-    const additionalAccounts: TokenResult[] = publishablePages.map((page) => ({
+    // A Page may grant Messenger access independently of publishing.
+    const additionalAccounts: TokenResult[] = connectedPages.map((page) => ({
       accessToken: page.access_token, // Page token derived from a long-lived user token does not expire
       refreshToken: userToken, // used to re-derive the Page token
       expiresIn: longLived.expires_in,
@@ -124,7 +128,7 @@ export class FacebookProvider implements SocialProvider {
       },
       metadata: {
         connectionType: 'page',
-        canPublish: true,
+        canPublish: publishablePages.includes(page),
         pageId: page.id,
         pageName: page.name,
         category: page.category,
@@ -152,7 +156,7 @@ export class FacebookProvider implements SocialProvider {
         canPublish: false,
         facebookUser,
         discoveredPages,
-        connectedPageIds: publishablePages.map((p) => p.id),
+        connectedPageIds: connectedPages.map((p) => p.id),
         missingPublishPermissions: (pages || []).length > 0 ? missingPublishPermissions : [],
         userTokenExpiresAt: userTokenExpiresAt.toISOString(),
       },
@@ -277,6 +281,9 @@ export class FacebookProvider implements SocialProvider {
   async publishPost(account: SocialAccountContext, post: PublishPostInput): Promise<PublishResult> {
     if (isFacebookProfileConnection(account.metadata)) {
       return { success: false, errorMessage: FACEBOOK_PROFILE_PUBLISH_ERROR };
+    }
+    if (account.metadata?.canPublish === false) {
+      return { success: false, errorMessage: 'This Facebook Page is connected for Messenger. Grant publishing access to post to it.' };
     }
     const pageId = account.platformAccountId;
     const pageAccessToken = account.accessToken;

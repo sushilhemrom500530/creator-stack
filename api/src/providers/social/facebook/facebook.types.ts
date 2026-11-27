@@ -115,12 +115,22 @@ export interface FacebookConversation {
   id: string;
   updated_time: string;
   participants?: { data: Array<{ id: string; name?: string; email?: string }> };
-  messages?: { data: FacebookConversationMessage[] };
+  messages?: FacebookMessagePage;
+}
+
+export interface FacebookPaging {
+  next?: string;
+  cursors?: { after?: string };
+}
+
+export interface FacebookMessagePage {
+  data: FacebookConversationMessage[];
+  paging?: FacebookPaging;
 }
 
 export interface FacebookConversationsResponse {
   data: FacebookConversation[];
-  paging?: { next?: string };
+  paging?: FacebookPaging;
 }
 
 /** Fields we subscribe a Page to so Meta pushes Messenger + feed events to our webhook. */

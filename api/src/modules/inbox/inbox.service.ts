@@ -6,7 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
+import { type AnyBulkWriteOperation, Model, Types } from 'mongoose';
 import { Conversation, ConversationDocument, MessageDirection } from './schemas/conversation.schema';
 import { Message, MessageAttachment, MessageDocument, MessageStatus } from './schemas/message.schema';
 import { Workspace, WorkspaceDocument } from '../workspaces/schemas/workspace.schema';
@@ -21,7 +21,7 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { FacebookClient } from '../../providers/social/facebook/facebook.client';
 import { FacebookGraphError } from '../../providers/social/facebook/facebook.errors';
 import { decryptToken } from '../../common/utils';
-import { ListConversationsDto, ListMessagesDto } from './dto';
+import { ListConversationsDto, ListMessagesDto, SyncInboxDto } from './dto';
 import { MessengerAttachmentPayload, MessengerEvent } from './facebook-webhook.types';
 
 /** Messenger standard messaging window. */
@@ -274,16 +274,14 @@ export class InboxService {
 
     // Only show threads of accounts that are still connected.
     const accounts = await this.socialAccountModel
-      // Personal-account connections have no Messenger inbox (that belongs to Pages).
       .find({
         workspaceId: workspaceObjectId,
         isDeleted: false,
         platform: SocialPlatform.FACEBOOK,
-        'metadata.connectionType': { $ne: 'profile' },
       })
       .select('_id accountName platform profilePictureUrl status metadata')
       .lean();
-    const accountIds = accounts.map((a) => a._id);
+    const accountIds = accounts.filter((a) => a.metadata?.connectionType !== 'profile').map((a) => a._id);
 
     const query: Record<string, any> = { workspaceId: workspaceObjectId, socialAccountId: { $in: accountIds } };
     if (dto.accountId) {
@@ -334,6 +332,7 @@ export class InboxService {
       meta: { total, page, limit, totalPages: Math.ceil(total / limit) },
       accounts: accounts.map((a) => ({
         _id: a._id,
+        connectionType: a.metadata?.connectionType === 'profile' ? 'profile' : 'page',
         accountName: a.accountName,
         platform: a.platform,
         profilePictureUrl: a.profilePictureUrl,
@@ -353,7 +352,14 @@ export class InboxService {
     const limit = dto.limit || 50;
 
     const query: Record<string, any> = { conversationId: conversation._id };
-    if (dto.before) query.sentAt = { $lt: new Date(dto.before) };
+    if (dto.before) {
+      const before = new Date(dto.before);
+      if (dto.beforeId) {
+        query.$or = [{ sentAt: { $lt: before } }, { sentAt: before, _id: { $lt: toObjectId(dto.beforeId, 'message id') } }];
+      } else {
+        query.sentAt = { $lt: before };
+      }
+    }
 
     // Fetch newest first for paging, return oldest first for rendering.
     const messages = await this.messageModel.find(query).sort({ sentAt: -1, _id: -1 }).limit(limit + 1).lean();
@@ -409,7 +415,7 @@ export class InboxService {
     if (!account) {
       throw new BadRequestException('The Facebook Page for this conversation is no longer connected.');
     }
-    if (account.platform !== SocialPlatform.FACEBOOK) {
+    if (account.platform !== SocialPlatform.FACEBOOK || account.metadata?.connectionType === 'profile') {
       throw new BadRequestException('Replies are only supported for Facebook Messenger conversations.');
     }
     if (account.status === SocialAccountStatus.NEEDS_REAUTH || account.status === SocialAccountStatus.REVOKED) {
@@ -458,7 +464,7 @@ export class InboxService {
       if (!isDuplicateKeyError(error)) throw error;
       // The echo webhook was faster than us: attribute the stored echo to this user.
       message = await this.messageModel.findOneAndUpdate(
-        { platformMessageId: response.message_id },
+        { conversationId: conversation._id, platformMessageId: response.message_id },
         { $set: { sentByUserId: new Types.ObjectId(userId) } },
         { new: true },
       );
@@ -483,21 +489,22 @@ export class InboxService {
    * Imports recent Messenger history from Facebook (threads that existed before connecting,
    * or messages missed while webhooks were not configured).
    */
-  async syncFacebookConversations(userId: string, accountId: string) {
+  async syncFacebookConversations(userId: string, accountId: string, dto: SyncInboxDto = {}) {
     const account = await this.socialAccountModel.findOne({
       _id: toObjectId(accountId, 'account id'),
       isDeleted: false,
     });
     if (!account) throw new NotFoundException('Social account not found.');
     await this.assertWorkspaceAccess(account.workspaceId, userId);
-    if (account.platform !== SocialPlatform.FACEBOOK) {
+    if (account.platform !== SocialPlatform.FACEBOOK || account.metadata?.connectionType === 'profile') {
       throw new BadRequestException('Only Facebook Pages support Messenger sync.');
     }
 
     const pageId = account.platformAccountId;
+    const token = decryptToken(account.accessTokenEncrypted);
     let result;
     try {
-      result = await this.facebookClient.getPageConversations(pageId, decryptToken(account.accessTokenEncrypted));
+      result = await this.facebookClient.getPageConversations(pageId, token, dto.includeHistory ? 5 : 25, 20, dto.after);
     } catch (error: any) {
       if (error instanceof FacebookGraphError && error.requiresReauth) {
         await this.socialAccountsService.markNeedsReauth(account._id.toString(), error.message);
@@ -539,21 +546,22 @@ export class InboxService {
       let latest: { at: Date; text: string; direction: MessageDirection } | null = null;
       let latestInbound: Date | null = null;
 
-      for (const m of thread.messages?.data || []) {
-        const fromPage = m.from?.id === pageId;
-        const sentAt = new Date(m.created_time);
-        const attachments: MessageAttachment[] = (m.attachments?.data || []).map((a) => ({
-          type: a.image_data ? 'image' : a.video_data ? 'video' : 'file',
-          url: a.image_data?.url || a.video_data?.url || a.file_url,
-          name: a.name,
-        }));
-        const direction = fromPage ? MessageDirection.OUTBOUND : MessageDirection.INBOUND;
+      for await (const batch of this.facebookClient.conversationMessagePages(thread, token, !!dto.includeHistory)) {
+        const writes: AnyBulkWriteOperation<Message>[] = [];
+        for (const m of batch) {
+          const fromPage = m.from?.id === pageId;
+          const sentAt = new Date(m.created_time);
+          const attachments: MessageAttachment[] = (m.attachments?.data || []).map((a) => ({
+            type: a.image_data ? 'image' : a.video_data ? 'video' : 'file',
+            url: a.image_data?.url || a.video_data?.url || a.file_url,
+            name: a.name,
+          }));
+          const direction = fromPage ? MessageDirection.OUTBOUND : MessageDirection.INBOUND;
 
-        if (!latest || sentAt > latest.at) latest = { at: sentAt, text: previewText(m.message || '', attachments), direction };
-        if (!fromPage && (!latestInbound || sentAt > latestInbound)) latestInbound = sentAt;
+          if (!latest || sentAt > latest.at) latest = { at: sentAt, text: previewText(m.message || '', attachments), direction };
+          if (!fromPage && (!latestInbound || sentAt > latestInbound)) latestInbound = sentAt;
 
-        try {
-          await this.messageModel.create({
+          const stored = {
             conversationId: conversation._id,
             workspaceId: account.workspaceId,
             socialAccountId: account._id,
@@ -566,28 +574,34 @@ export class InboxService {
             attachments,
             status: fromPage ? MessageStatus.SENT : MessageStatus.RECEIVED,
             sentAt,
+          };
+          writes.push({
+            updateOne: {
+              filter: { socialAccountId: account._id, platformMessageId: m.id },
+              update: { $setOnInsert: stored },
+              upsert: true,
+              timestamps: false,
+            },
           });
-          messagesImported++;
-        } catch (error) {
-          if (!isDuplicateKeyError(error)) throw error;
+        }
+        if (writes.length) {
+          const imported = await this.messageModel.bulkWrite(writes, { ordered: false });
+          messagesImported += imported.upsertedCount;
         }
       }
 
-      const set: Record<string, any> = {};
-      if (latest && (!conversation.lastMessageAt || latest.at >= conversation.lastMessageAt)) {
-        set.lastMessageText = latest.text;
-        set.lastMessageAt = latest.at;
-        set.lastMessageDirection = latest.direction;
+      if (latest) {
+        await this.conversationModel.updateOne(
+          { _id: conversation._id, $or: [{ lastMessageAt: null }, { lastMessageAt: { $lte: latest.at } }] },
+          { $set: { lastMessageAt: latest.at, lastMessageText: latest.text, lastMessageDirection: latest.direction } },
+        );
       }
-      if (latestInbound && (!conversation.lastInboundAt || latestInbound > conversation.lastInboundAt)) {
-        set.lastInboundAt = latestInbound;
-      }
-      if (Object.keys(set).length > 0) {
-        await this.conversationModel.updateOne({ _id: conversation._id }, { $set: set });
+      if (latestInbound) {
+        await this.conversationModel.updateOne({ _id: conversation._id }, { $max: { lastInboundAt: latestInbound } });
       }
     }
 
     this.logger.log(`Synced ${conversationsSynced} Messenger conversations (${messagesImported} new messages) for Page ${pageId}`);
-    return { conversationsSynced, messagesImported };
+    return { conversationsSynced, messagesImported, after: result.paging?.next ? result.paging.cursors?.after : undefined };
   }
 }

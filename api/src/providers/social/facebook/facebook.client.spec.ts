@@ -49,6 +49,26 @@ describe('FacebookClient', () => {
     ]);
   });
 
+  it('preserves real zero counts and engagement if Facebook denies access to views', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      reactions: { summary: { total_count: 14 } }, like_reactions: { summary: { total_count: 9 } },
+      comments: { summary: { total_count: 0 } },
+    })).mockResolvedValueOnce(jsonResponse({ error: { code: 200, message: 'Permission denied' } }, false, 403));
+    const result = await client.getPostEngagement('1_2', 'TOKEN', false);
+    expect(result.metrics).toEqual({ reactions: 14, likes: 9, comments: 0, views: null, shares: null });
+    expect(result.note).toMatch(/permissions/);
+    expect(new URL(fetchMock.mock.calls[1][0]).searchParams.get('metric')).toBe('post_media_view');
+  });
+
+  it('returns video views even when engagement is unavailable', async () => {
+    fetchMock.mockRejectedValueOnce(new Error('network')).mockResolvedValueOnce(jsonResponse({
+      data: [{ name: 'total_video_views', values: [{ value: 32 }] }],
+    }));
+    const result = await client.getPostEngagement('123', 'TOKEN', true);
+    expect(result.metrics).toMatchObject({ views: 32, likes: null });
+    expect(new URL(fetchMock.mock.calls[1][0]).pathname).toBe('/v21.0/123/video_insights');
+  });
+
   it('converts Graph API errors into FacebookGraphError with code and subcode', async () => {
     fetchMock.mockResolvedValue(
       jsonResponse({ error: { message: 'Session has expired', code: 190, error_subcode: 463, fbtrace_id: 'abc' } }, false, 400),
@@ -78,6 +98,22 @@ describe('FacebookClient', () => {
       messaging_type: 'RESPONSE',
       message: { text: 'Hi there' },
     });
+  });
+
+  it('loads older messages with a cursor on the same conversation when importing history', async () => {
+    const thread = { id: 'thread1', updated_time: '', messages: {
+      data: [{ id: 'newer', created_time: '' }],
+      paging: { next: 'opaque-url', cursors: { after: 'older' } },
+    } };
+    fetchMock.mockResolvedValue(jsonResponse({ data: [{ id: 'oldest' }] }));
+    const ids: string[] = [];
+    for await (const batch of client.conversationMessagePages(thread, 'TOKEN', true)) {
+      ids.push(...batch.map((m) => m.id));
+    }
+    expect(ids).toEqual(['newer', 'oldest']);
+    const url = new URL(fetchMock.mock.calls[0][0]);
+    expect(url.pathname).toBe('/v21.0/thread1/messages');
+    expect(url.searchParams.get('after')).toBe('older');
   });
 
   it('subscribes the Page to messaging + feed webhook fields', async () => {

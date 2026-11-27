@@ -4,6 +4,10 @@ import { MessageDirection } from './schemas/conversation.schema';
 import { SocialAccountStatus, SocialPlatform } from '../social-accounts/schemas/social-account.schema';
 import { encryptToken } from '../../common/utils';
 import { FacebookGraphError } from '../../providers/social/facebook/facebook.errors';
+import { ExecutionContext } from '@nestjs/common';
+import { firstValueFrom, of } from 'rxjs';
+import { InboxController } from './inbox.controller';
+import { TransformInterceptor } from '../../common/interceptors/transform.interceptor';
 
 describe('InboxService (Facebook Messenger)', () => {
   const userId = new Types.ObjectId().toString();
@@ -80,6 +84,56 @@ describe('InboxService (Facebook Messenger)', () => {
       notificationsService,
       facebookClient,
     );
+  });
+
+  it('delivers connected accounts, Page threads and message history through the HTTP response formatter', async () => {
+    const profile = { ...account, _id: new Types.ObjectId(), metadata: { connectionType: 'profile' } };
+    socialAccountModel.find = jest.fn().mockReturnValue({
+      select: () => ({ lean: async () => [profile, account] }),
+    });
+    const leanConversation = { ...conversation };
+    conversationModel.find = jest.fn().mockReturnValue({
+      sort: () => ({ skip: () => ({ limit: () => ({ lean: async () => [leanConversation] }) }) }),
+    });
+    conversationModel.countDocuments = jest.fn().mockResolvedValue(1);
+    conversation.toObject = () => ({ _id: conversationId, socialAccountId: accountId });
+    messageModel.find = jest.fn().mockReturnValue({
+      sort: () => ({ limit: () => ({ lean: async () => [{ text: 'Hello' }] }) }),
+    });
+    const controller = new InboxController(service);
+    const unwrap = async (payload: unknown) => (await firstValueFrom(new TransformInterceptor().intercept(
+      {} as ExecutionContext, { handle: () => of(payload) },
+    ))).data;
+    const list = await unwrap(await controller.listConversations(userId, { workspaceId: workspaceId.toString() }));
+    expect(list.accounts.map((a: any) => a.connectionType)).toEqual(['profile', 'page']);
+    expect(list.data[0].account._id).toBe(accountId.toString());
+    expect(list.meta.total).toBe(1);
+    expect(conversationModel.find).toHaveBeenCalledWith(expect.objectContaining({ socialAccountId: { $in: [accountId] } }));
+
+    const thread = await unwrap(await controller.getMessages(userId, conversationId.toString(), {}));
+    expect(thread).toMatchObject({ conversation: { _id: conversationId.toString() }, data: [{ text: 'Hello' }], hasMore: false });
+  });
+
+  it('declines personal inbox sync before sending any request to Facebook', async () => {
+    socialAccountModel.findOne.mockResolvedValue({ ...account, metadata: { connectionType: 'profile' } });
+    await expect(service.syncFacebookConversations(userId, accountId.toString())).rejects.toThrow(/Only Facebook Pages/);
+  });
+
+  it('imports history in batches and returns only the continuation cursor', async () => {
+    facebookClient.getPageConversations = jest.fn().mockResolvedValue({
+      data: [{ id: 'thread', participants: { data: [{ id: 'PSID_1' }] } }],
+      paging: { next: 'private-url', cursors: { after: 'next' } },
+    });
+    facebookClient.conversationMessagePages = async function* () {
+      yield [{ id: 'm1', from: { id: 'PSID_1' }, message: 'Hello', created_time: new Date().toISOString() }];
+    };
+    messageModel.bulkWrite = jest.fn().mockResolvedValue({ upsertedCount: 1 });
+    const result = await service.syncFacebookConversations(userId, accountId.toString(), { includeHistory: true, after: 'start' });
+    expect(facebookClient.getPageConversations).toHaveBeenCalledWith('PAGE_1', 'PAGE_TOKEN', 5, 20, 'start');
+    expect(messageModel.bulkWrite).toHaveBeenCalledWith([{
+      updateOne: expect.objectContaining({ filter: { platformMessageId: 'm1', socialAccountId: accountId }, upsert: true }),
+    }], { ordered: false });
+    expect(result).toEqual({ conversationsSynced: 1, messagesImported: 1, after: 'next' });
   });
 
   describe('ingestMessengerEvent (user sends a message from Facebook)', () => {
@@ -207,7 +261,7 @@ describe('InboxService (Facebook Messenger)', () => {
       const message = await service.sendReply(userId, conversationId.toString(), 'Hi');
 
       expect(messageModel.findOneAndUpdate).toHaveBeenCalledWith(
-        { platformMessageId: 'm_out_1' },
+        { conversationId, platformMessageId: 'm_out_1' },
         { $set: { sentByUserId: expect.any(Types.ObjectId) } },
         { new: true },
       );
