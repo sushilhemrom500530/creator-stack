@@ -1,4 +1,4 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { Notification, NotificationDocument } from './schemas/notification.schema';
@@ -25,7 +25,7 @@ export class NotificationsService {
     const userObjectId = new Types.ObjectId(dto.userId);
     const workspaceObjectId = dto.workspaceId ? new Types.ObjectId(dto.workspaceId) : undefined;
 
-    const notification = new this.notificationModel({
+    const fields = {
       userId: userObjectId,
       workspaceId: workspaceObjectId,
       title: dto.title,
@@ -35,19 +35,46 @@ export class NotificationsService {
       link: dto.link,
       read: false,
       emailSent: false,
-    });
+      platforms: dto.platforms || [],
+      accountName: dto.accountName,
+      eventType: dto.eventType,
+      eventKey: dto.eventKey,
+      occurredAt: dto.occurredAt,
+      groupKey: dto.groupKey,
+    };
 
+    // Atomic upsert and unique index also cover simultaneous webhook retries.
+    if (dto.eventKey) {
+      const filter = { userId: userObjectId, eventKey: dto.eventKey };
+      try {
+        const result = await this.notificationModel.findOneAndUpdate(filter,
+          { $setOnInsert: { ...fields, createdAt: new Date(), updatedAt: new Date() } },
+          { upsert: true, new: true, timestamps: false, includeResultMetadata: true });
+        if (!result.value) throw new Error('Notification could not be stored.');
+        if (!result.lastErrorObject?.updatedExisting) this.sendEmailIfRequested(dto, result.value._id.toString());
+        return result.value;
+      } catch (error) {
+        if ((error as { code?: number }).code !== 11000) throw error;
+        const existing = await this.notificationModel.findOne(filter);
+        if (existing) return existing;
+        throw error;
+      }
+    }
+
+    const notification = new this.notificationModel(fields);
     const saved = await notification.save();
     this.logger.log(`Created in-app notification [${saved._id}] for user [${dto.userId}]: "${dto.title}"`);
 
-    // If critical alert or sendEmail requested, send email
+    this.sendEmailIfRequested(dto, saved._id.toString());
+    return saved;
+  }
+
+  private sendEmailIfRequested(dto: CreateNotificationDto, notificationId: string): void {
     if (dto.sendEmail || dto.type === 'error' || dto.category === 'token_expiry') {
       this.dispatchEmailAlert(dto.userId, dto.title, dto.message).catch((err) => {
-        this.logger.warn(`Email alert dispatch failed for notification [${saved._id}]: ${err.message}`);
+        this.logger.warn(`Email alert dispatch failed for notification [${notificationId}]: ${err.message}`);
       });
     }
-
-    return saved;
   }
 
   /**
@@ -130,9 +157,14 @@ export class NotificationsService {
   /**
    * Retrieves paginated notifications for the user.
    */
-  async getUserNotifications(userId: string, page = 1, limit = 20, unreadOnly = false) {
+  async getUserNotifications(userId: string, page = 1, limit = 20, unreadOnly = false, platform?: string, category?: string) {
+    page = Number.isFinite(page) ? Math.max(1, Math.floor(page)) : 1;
+    limit = Number.isFinite(limit) ? Math.min(100, Math.max(1, Math.floor(limit))) : 20;
     const userObjectId = new Types.ObjectId(userId);
-    const query: any = { userId: userObjectId };
+    const query: any = { userId: userObjectId, dismissed: { $ne: true } };
+    if (platform) query.platforms = platform;
+    if (category === 'security') query.category = { $in: ['security', 'token_expiry'] };
+    else if (category) query.category = category;
 
     if (unreadOnly) {
       query.read = false;
@@ -148,7 +180,7 @@ export class NotificationsService {
         .limit(limit)
         .exec(),
       this.notificationModel.countDocuments(query),
-      this.notificationModel.countDocuments({ userId: userObjectId, read: false }),
+      this.notificationModel.countDocuments({ userId: userObjectId, read: false, dismissed: { $ne: true } }),
     ]);
 
     return {
@@ -170,6 +202,7 @@ export class NotificationsService {
     const count = await this.notificationModel.countDocuments({
       userId: new Types.ObjectId(userId),
       read: false,
+      dismissed: { $ne: true },
     });
     return { unreadCount: count };
   }
@@ -178,10 +211,12 @@ export class NotificationsService {
    * Mark a single notification as read.
    */
   async markAsRead(notificationId: string, userId: string): Promise<NotificationDocument> {
+    if (!Types.ObjectId.isValid(notificationId)) throw new BadRequestException('Invalid notification id.');
     const notification = await this.notificationModel.findOneAndUpdate(
       {
         _id: new Types.ObjectId(notificationId),
         userId: new Types.ObjectId(userId),
+        dismissed: { $ne: true },
       },
       { $set: { read: true } },
       { new: true },
@@ -201,6 +236,7 @@ export class NotificationsService {
       {
         userId: new Types.ObjectId(userId),
         read: false,
+        dismissed: { $ne: true },
       },
       { $set: { read: true } },
     );
@@ -212,12 +248,14 @@ export class NotificationsService {
    * Delete a notification.
    */
   async deleteNotification(notificationId: string, userId: string): Promise<{ success: boolean }> {
-    const res = await this.notificationModel.deleteOne({
+    if (!Types.ObjectId.isValid(notificationId)) throw new BadRequestException('Invalid notification id.');
+    const res = await this.notificationModel.updateOne({
       _id: new Types.ObjectId(notificationId),
       userId: new Types.ObjectId(userId),
-    });
+      dismissed: { $ne: true },
+    }, { $set: { dismissed: true, read: true } });
 
-    if (res.deletedCount === 0) {
+    if (res.matchedCount === 0) {
       throw new NotFoundException('Notification not found.');
     }
     return { success: true };

@@ -42,13 +42,16 @@ export class FacebookWebhookController {
 
     // Wait for processing (so serverless runtimes don't freeze mid-write) but never past Meta's timeout.
     let timer: NodeJS.Timeout | undefined;
-    await Promise.race([
+    const result = await Promise.race([
       processing,
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, WEBHOOK_PROCESSING_BUDGET_MS);
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), WEBHOOK_PROCESSING_BUDGET_MS);
       }),
     ]);
     if (timer) clearTimeout(timer);
+
+    // Meta retries failures. Stored events are idempotent, so never acknowledge lost writes.
+    if (!result || result.failures > 0) return res.sendStatus(HttpStatus.SERVICE_UNAVAILABLE);
 
     return res.status(HttpStatus.OK).type('text/plain').send('EVENT_RECEIVED');
   }

@@ -29,7 +29,6 @@ describe('FacebookWebhookService', () => {
     };
     inboxService = { ingestMessengerEvent: jest.fn().mockResolvedValue({ stored: true, duplicate: false }) };
     notificationsService = {
-      sendGroupedNotification: jest.fn().mockResolvedValue({}),
       sendNotification: jest.fn().mockResolvedValue({}),
     };
     config = { get: jest.fn().mockReturnValue('app-secret') };
@@ -97,6 +96,7 @@ describe('FacebookWebhookService', () => {
     });
 
     expect(summary.messagesStored).toBe(1);
+    expect(summary.failures).toBe(1);
   });
 
   describe('feed changes (push notifications)', () => {
@@ -118,22 +118,22 @@ describe('FacebookWebhookService', () => {
       });
 
       expect(summary.feedNotifications).toBe(1);
-      expect(notificationsService.sendGroupedNotification).toHaveBeenCalledWith(
+      expect(notificationsService.sendNotification).toHaveBeenCalledWith(
         expect.objectContaining({
           category: 'engagement',
-          message: 'Alex on My Page: Love it!',
+          message: 'Love it!',
           link: '/user/posts/view/POST_DB_ID',
-          groupKey: `fb-comments:${account._id}:PAGE_1_99`,
+          platforms: ['facebook'],
+          eventType: 'comment',
+          eventKey: expect.stringMatching(/^facebook:/),
         }),
       );
     });
 
-    it('does not notify about the Page\'s own activity or reactions', async () => {
+    it('does not notify about the Page\'s own activity or removals', async () => {
       await service.handleFeedChange(account, { item: 'comment', verb: 'add', from: { id: 'PAGE_1' }, post_id: 'x' });
-      await service.handleFeedChange(account, { item: 'reaction', verb: 'add', from: { id: 'U1' }, post_id: 'x' });
       await service.handleFeedChange(account, { item: 'comment', verb: 'remove', from: { id: 'U1' }, post_id: 'x' });
 
-      expect(notificationsService.sendGroupedNotification).not.toHaveBeenCalled();
       expect(notificationsService.sendNotification).not.toHaveBeenCalled();
     });
 
@@ -148,6 +148,34 @@ describe('FacebookWebhookService', () => {
       expect(notificationsService.sendNotification).toHaveBeenCalledWith(
         expect.objectContaining({ title: 'Sam posted on your Facebook Page', category: 'engagement' }),
       );
+    });
+
+    it.each(['reaction', 'like', 'share'])('notifies about %s on a tracked post', async (item) => {
+      await service.handleFeedChange(account, { item, verb: 'add', from: { id: 'U1', name: 'Alex' }, post_id: 'PAGE_1_99', reaction_type: 'LIKE' }, 1700000000);
+      expect(notificationsService.sendNotification).toHaveBeenCalledWith(expect.objectContaining({
+        platforms: ['facebook'], category: 'engagement', link: '/user/posts/view/POST_DB_ID',
+        occurredAt: new Date(1700000000000),
+      }));
+      expect(postModel.findOne).toHaveBeenCalledWith(expect.objectContaining({
+        workspaceId: account.workspaceId,
+        targets: { $elemMatch: { externalPostId: { $in: ['PAGE_1_99', '99'] }, accountId: account._id } },
+      }));
+    });
+
+    it('ignores engagement on posts not published from this connected account', async () => {
+      postModel.findOne.mockReturnValue({ select: () => ({ lean: async () => null }) });
+      expect(await service.handleFeedChange(account, { item: 'comment', verb: 'add', post_id: 'untracked' })).toBe(false);
+      expect(notificationsService.sendNotification).not.toHaveBeenCalled();
+    });
+
+    it('preserves full comment text and a stable event key across redeliveries', async () => {
+      const value = { item: 'comment', verb: 'add', comment_id: 'c1', post_id: 'PAGE_1_99', message: 'Long comment '.repeat(100) };
+      await service.handleFeedChange(account, value, 1700000000);
+      await service.handleFeedChange(account, value, 1700000010);
+      const [first, second] = notificationsService.sendNotification.mock.calls.map(([dto]) => dto);
+      expect(first.message).toBe(value.message);
+      expect(first.eventKey).toBe(second.eventKey);
+      expect(first.title).toBe('Someone commented on your Facebook post');
     });
   });
 });

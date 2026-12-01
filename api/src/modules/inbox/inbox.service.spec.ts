@@ -55,6 +55,7 @@ describe('InboxService (Facebook Messenger)', () => {
       unreadCount: 0,
     };
     conversationModel = {
+      findOne: jest.fn().mockResolvedValue(null),
       findOneAndUpdate: jest.fn().mockResolvedValue(conversation),
       findById: jest.fn().mockResolvedValue(conversation),
       updateOne: jest.fn().mockResolvedValue({}),
@@ -69,7 +70,7 @@ describe('InboxService (Facebook Messenger)', () => {
     socialAccountModel = { findOne: jest.fn().mockResolvedValue(account) };
     socialAccountsService = { markNeedsReauth: jest.fn() };
     notificationsService = {
-      sendGroupedNotification: jest.fn().mockResolvedValue({}),
+      sendNotification: jest.fn().mockResolvedValue({}),
       markGroupAsRead: jest.fn().mockResolvedValue({ updatedCount: 1 }),
     };
     facebookClient = {
@@ -157,7 +158,7 @@ describe('InboxService (Facebook Messenger)', () => {
         }),
       );
       expect(facebookClient.getMessengerUserProfile).toHaveBeenCalledWith('PSID_1', 'PAGE_TOKEN');
-      expect(notificationsService.sendGroupedNotification).toHaveBeenCalledWith(
+      expect(notificationsService.sendNotification).toHaveBeenCalledWith(
         expect.objectContaining({
           title: 'New Messenger message from Jane Doe',
           category: 'inbox',
@@ -174,14 +175,25 @@ describe('InboxService (Facebook Messenger)', () => {
 
       expect(result).toEqual({ stored: false, duplicate: true });
       expect(messageModel.create).not.toHaveBeenCalled();
-      expect(notificationsService.sendGroupedNotification).not.toHaveBeenCalled();
+      expect(notificationsService.sendNotification).not.toHaveBeenCalled();
+    });
+
+    it('recovers a notification write failure on message redelivery without duplicating the inbox message', async () => {
+      messageModel.exists.mockResolvedValue({ _id: 'existing' });
+      conversationModel.findOne.mockResolvedValue(conversation);
+      const text = 'Exact message '.repeat(50);
+      await service.ingestMessengerEvent(account, inboundEvent('retry-mid', text));
+      expect(messageModel.create).not.toHaveBeenCalled();
+      expect(notificationsService.sendNotification).toHaveBeenCalledWith(expect.objectContaining({
+        eventKey: `messenger:${accountId}:retry-mid`, message: `My Page: ${text}`, platforms: ['facebook'],
+      }));
     });
 
     it('treats a race on the unique mid index as a duplicate', async () => {
       messageModel.create.mockRejectedValue({ code: 11000 });
       const result = await service.ingestMessengerEvent(account, inboundEvent() as any);
       expect(result.duplicate).toBe(true);
-      expect(notificationsService.sendGroupedNotification).not.toHaveBeenCalled();
+      expect(notificationsService.sendNotification).not.toHaveBeenCalled();
     });
 
     it('stores Page echoes as outbound messages in the participant thread without notifying', async () => {
@@ -200,7 +212,7 @@ describe('InboxService (Facebook Messenger)', () => {
         expect.anything(),
       );
       expect(messageModel.create).toHaveBeenCalledWith(expect.objectContaining({ direction: MessageDirection.OUTBOUND }));
-      expect(notificationsService.sendGroupedNotification).not.toHaveBeenCalled();
+      expect(notificationsService.sendNotification).not.toHaveBeenCalled();
     });
 
     it('stores read receipts without creating messages', async () => {

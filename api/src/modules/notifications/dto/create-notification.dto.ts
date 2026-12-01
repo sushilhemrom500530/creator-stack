@@ -2,6 +2,14 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { IsBoolean, IsEnum, IsNotEmpty, IsOptional, IsString } from 'class-validator';
 
 export class CreateNotificationDto {
+  // Internal event metadata; intentionally not accepted by public DTO validation.
+  platforms?: string[];
+  accountName?: string;
+  eventType?: string;
+  eventKey?: string;
+  occurredAt?: Date;
+  groupKey?: string;
+
   @ApiProperty({ example: '66a123456789abcdef123456' })
   @IsString()
   @IsNotEmpty()

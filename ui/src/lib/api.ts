@@ -388,8 +388,8 @@ export const analyticsApi = {
 
 // Notifications & Alerts API Endpoints
 export const notificationsApi = {
-  getNotifications: (params?: { page?: number; limit?: number; unreadOnly?: boolean }) =>
-    api.get<{
+  getNotifications: (params?: { page?: number; limit?: number; unreadOnly?: boolean; platform?: string; category?: string }) =>
+    request<{
       data: Array<{
         _id: string;
         title: string;
@@ -399,9 +399,14 @@ export const notificationsApi = {
         link?: string;
         read: boolean;
         createdAt: string;
+        occurredAt?: string;
+        platforms?: string[];
+        accountName?: string;
+        eventType?: string;
+        groupCount?: number;
       }>;
       meta: { total: number; page: number; limit: number; totalPages: number; unreadCount: number };
-    }>('/notifications', params),
+    }>('/notifications', { method: 'GET', params, includeEnvelope: true }),
 
   getUnreadCount: () =>
     api.get<{ unreadCount: number }>('/notifications/unread-count'),

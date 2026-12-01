@@ -46,9 +46,30 @@ export class Notification {
 
   @Prop({ default: 1 })
   groupCount: number;
+
+  @Prop({ type: [String], default: [] })
+  platforms: string[];
+
+  @Prop()
+  accountName?: string;
+
+  @Prop()
+  eventType?: string;
+
+  @Prop()
+  eventKey?: string;
+
+  @Prop({ type: Date })
+  occurredAt?: Date;
+
+  // Retain event identities after dismissal so a webhook retry cannot recreate an alert.
+  @Prop({ default: false })
+  dismissed: boolean;
 }
 
 export const NotificationSchema = SchemaFactory.createForClass(Notification);
 
 NotificationSchema.index({ userId: 1, read: 1, createdAt: -1 });
+NotificationSchema.index({ userId: 1, eventKey: 1 }, { unique: true, partialFilterExpression: { eventKey: { $type: 'string' } } });
+NotificationSchema.index({ userId: 1, platforms: 1, createdAt: -1 });
 NotificationSchema.index({ userId: 1, groupKey: 1, read: 1 }, { partialFilterExpression: { groupKey: { $type: 'string' } } });

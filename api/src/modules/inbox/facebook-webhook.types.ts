@@ -45,7 +45,8 @@ export interface FeedChangeValue {
   comment_id?: string;
   parent_id?: string;
   reaction_type?: string;
-  created_time?: number;
+  created_time?: number | string;
+  share_id?: string;
 }
 
 export interface PageWebhookEntry {
@@ -67,4 +68,5 @@ export interface WebhookProcessingSummary {
   duplicates: number;
   feedNotifications: number;
   skipped: number;
+  failures: number;
 }

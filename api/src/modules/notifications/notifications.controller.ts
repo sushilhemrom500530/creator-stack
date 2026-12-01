@@ -10,6 +10,8 @@ import {
   UseGuards,
   HttpCode,
   HttpStatus,
+  DefaultValuePipe,
+  ParseBoolPipe,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { NotificationsService } from './notifications.service';
@@ -36,13 +38,17 @@ export class NotificationsController {
     @CurrentUser('userId') userId: string,
     @Query('page') page?: number,
     @Query('limit') limit?: number,
-    @Query('unreadOnly') unreadOnly?: boolean,
+    @Query('unreadOnly', new DefaultValuePipe(false), ParseBoolPipe) unreadOnly?: boolean,
+    @Query('platform') platform?: string,
+    @Query('category') category?: string,
   ) {
     return this.notificationsService.getUserNotifications(
       userId,
       page ? Number(page) : 1,
       limit ? Number(limit) : 20,
       unreadOnly === true || String(unreadOnly) === 'true',
+      platform,
+      category,
     );
   }
 
@@ -96,7 +102,7 @@ export class NotificationsController {
    */
   @Post()
   @ApiOperation({ summary: 'Dispatch a new notification' })
-  createNotification(@Body() dto: CreateNotificationDto) {
-    return this.notificationsService.sendNotification(dto);
+  createNotification(@Body() dto: CreateNotificationDto, @CurrentUser('userId') userId: string) {
+    return this.notificationsService.sendNotification({ ...dto, userId, workspaceId: undefined });
   }
 }

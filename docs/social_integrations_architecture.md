@@ -213,3 +213,36 @@ Dashboard Sidebar Navigation
    - LinkedIn, X (Twitter), TikTok, Pinterest, YouTube.
 10. **Phase 10: Messaging Engine (WhatsApp Business)**
     - Cloud API for template messages and 1-on-1 customer interaction.
+
+## Facebook notifications (implemented)
+
+The notification center is `/user/notifications`; the dashboard header bell shows the authenticated user's unread count. Both refresh every 15 seconds while the page is visible. Filtering and pagination run on the API, so older notifications remain accessible. Platform metadata supports Facebook, Instagram, X, LinkedIn, Threads, TikTok, YouTube and Pinterest. Facebook is the only social event ingestion integration implemented here.
+
+- Publishing outcomes from CreatorStack include platform labels and a link to the post.
+- Signed Page `feed` webhooks create individual notifications for comments, likes/reactions and shares reported by Meta. Engagement is matched to a CreatorStack post using the same workspace and connected account; bare video IDs and Page-prefixed IDs are supported. Page-authored events and removal events are ignored.
+- Messenger inbound messages retain their text and link to the conversation. Opening a conversation marks its related message notifications read. Outbound echoes and delivery/read receipts do not create alerts.
+- Facebook connection alerts are created when publishing or Messenger detects a rejected token, or a token refresh fails. The connected account's error-notification preference is respected. This is not a feed of Facebook login or personal-account security alerts.
+- Notifications use an atomic event-key upsert. Dismissal retains the event identity, preventing retries from restoring a dismissed alert. Failed webhook writes return HTTP 503 for redelivery. A duplicate Messenger delivery can recover a failed notification write.
+
+### Live delivery setup
+
+1. Configure `META_APP_SECRET` and `META_WEBHOOK_VERIFY_TOKEN` on the API. In the Meta app, set the Page webhook callback to `https://<public-api-host>/api/v1/social-accounts/webhooks/facebook`, using the same verify token. A localhost URL is not reachable by Meta; use an HTTPS tunnel to the local API for development or a hosted API.
+2. Subscribe the app to the Page `feed` and Messenger fields used by `FACEBOOK_PAGE_WEBHOOK_FIELDS`. The Page must grant the required permissions, including `pages_manage_metadata` and `pages_show_list` for feed delivery and `pages_messaging` for Messenger. Complete the applicable Meta app review/access requirements for real users. See [Meta's Page webhook setup](https://developers.facebook.com/docs/graph-api/webhooks/getting-started/webhooks-for-pages) and [Page event reference](https://developers.facebook.com/docs/graph-api/webhooks/reference/page/).
+3. Connect or reconnect the Facebook Page in Connected Accounts. Check its **Messenger inbox & notifications** status. For an existing connection, use **Refresh Token** to retry webhook registration; if permissions are missing, reconnect with the required permissions granted.
+4. Publish a Page post through `/user/create-post`. From a different Facebook account, add a comment, react, and send the Page a Messenger message. Verify the notification text, Page name, post/conversation link and unread count. Share notifications depend on what Meta exposes for that event; private shares and personal-profile activity cannot be promised.
+
+There is no backfill of historical Facebook notifications. Full Facebook notification wording, personal Messenger inboxes, login alerts and every private share are not available through this Page integration. Events show the details Meta actually sends, using “Someone” when no actor name is provided.
+
+### Production index rollout
+
+Development creates schema indexes automatically. Production disables automatic index creation. Before enabling this notification code in production, create these additive indexes in the application's MongoDB database (existing records have no `eventKey`):
+
+```javascript
+db.notifications.createIndex(
+  { userId: 1, eventKey: 1 },
+  { unique: true, partialFilterExpression: { eventKey: { $type: 'string' } } }
+);
+db.notifications.createIndex({ userId: 1, platforms: 1, createdAt: -1 });
+```
+
+The unique index is required for concurrent webhook deduplication. No existing indexes need to be dropped.

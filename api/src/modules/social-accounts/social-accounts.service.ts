@@ -6,6 +6,8 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
+import { createHash } from 'crypto';
+import { NotificationsService } from '../notifications/notifications.service';
 import { Model, Types } from 'mongoose';
 import {
   SocialAccount,
@@ -27,6 +29,7 @@ export class SocialAccountsService {
     @InjectModel(SocialAccount.name) private readonly socialAccountModel: Model<SocialAccountDocument>,
     @InjectModel(Workspace.name) private readonly workspaceModel: Model<WorkspaceDocument>,
     private readonly socialProviderFactory: SocialProviderFactory,
+    private readonly notificationsService: NotificationsService,
   ) { }
 
   /**
@@ -236,11 +239,32 @@ export class SocialAccountsService {
    * Flags an account whose token was rejected by the platform so the user is prompted to reconnect.
    */
   async markNeedsReauth(accountId: string, reason: string): Promise<SocialAccountDocument | null> {
-    return this.socialAccountModel.findOneAndUpdate(
+    const account = await this.socialAccountModel.findOneAndUpdate(
       { _id: new Types.ObjectId(accountId), isDeleted: false },
       { $set: { status: SocialAccountStatus.NEEDS_REAUTH, lastError: reason } },
       { new: true },
     );
+    if (account) await this.notifyConnectionIssue(account, reason);
+    return account;
+  }
+
+  private async notifyConnectionIssue(account: SocialAccountDocument, reason: string): Promise<void> {
+    if (account.platform !== SocialPlatform.FACEBOOK || account.notifyErrors === false) return;
+    try {
+      // One alert per rejected token, even when publishing, inbox and insights detect it together.
+      const tokenVersion = createHash('sha256').update(account.accessTokenEncrypted || '').digest('hex');
+      await this.notificationsService.sendNotification({
+        userId: account.userId.toString(), workspaceId: account.workspaceId.toString(),
+        title: 'Reconnect your Facebook account',
+        message: `${account.accountName} needs to be reconnected. ${reason}`,
+        type: 'warning', category: 'token_expiry', platforms: ['facebook'],
+        accountName: account.accountName, eventType: 'reconnect_required',
+        eventKey: `facebook-connection:${account._id}:${tokenVersion}`,
+        link: '/user/connected-accounts',
+      });
+    } catch (error: any) {
+      this.logger.warn(`Could not save connection notification: ${error.message}`);
+    }
   }
 
   /**
@@ -323,6 +347,7 @@ export class SocialAccountsService {
     if (!account.refreshTokenEncrypted) {
       account.status = SocialAccountStatus.NEEDS_REAUTH;
       await account.save();
+      await this.notifyConnectionIssue(account, 'Re-authorization is required to refresh this connection.');
       throw new BadRequestException('No refresh token available for this account. Re-authorization required.');
     }
 
@@ -367,6 +392,7 @@ export class SocialAccountsService {
       account.status = SocialAccountStatus.EXPIRED;
       account.lastError = error.message;
       await account.save();
+      await this.notifyConnectionIssue(account, 'The connection could not be refreshed. Please reconnect it.');
       throw new BadRequestException(`Token refresh failed: ${error.message}`);
     }
   }

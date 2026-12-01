@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { createHash } from 'crypto';
 import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
@@ -53,6 +54,7 @@ export class FacebookWebhookService {
       duplicates: 0,
       feedNotifications: 0,
       skipped: 0,
+      failures: 0,
     };
 
     if (!payload || payload.object !== 'page' || !Array.isArray(payload.entry)) {
@@ -65,6 +67,7 @@ export class FacebookWebhookService {
       try {
         await this.handleEntry(entry, summary);
       } catch (error: any) {
+        summary.failures++;
         this.logger.error(`Failed to process webhook entry for Page ${entry?.id}: ${error.message}`, error.stack);
       }
     }
@@ -94,6 +97,7 @@ export class FacebookWebhookService {
           else if (result.duplicate) summary.duplicates++;
           else summary.skipped++;
         } catch (error: any) {
+          summary.failures++;
           this.logger.error(`Failed to store Messenger event for Page ${entry.id}: ${error.message}`);
         }
       }
@@ -106,9 +110,10 @@ export class FacebookWebhookService {
       }
       for (const account of accounts) {
         try {
-          if (await this.handleFeedChange(account, change.value)) summary.feedNotifications++;
+          if (await this.handleFeedChange(account, change.value, entry.time)) summary.feedNotifications++;
           else summary.skipped++;
         } catch (error: any) {
+          summary.failures++;
           this.logger.error(`Failed to handle feed change for Page ${entry.id}: ${error.message}`);
         }
       }
@@ -116,49 +121,79 @@ export class FacebookWebhookService {
   }
 
   /**
-   * Turns Page feed activity from other people (new comments, visitor posts) into in-app notifications.
+   * Turns Page feed activity into individual, retry-safe in-app notifications.
    * Returns true when a notification was created/updated.
    */
-  async handleFeedChange(account: SocialAccountDocument, value: FeedChangeValue): Promise<boolean> {
+  async handleFeedChange(account: SocialAccountDocument, value: FeedChangeValue, entryTime?: number): Promise<boolean> {
     // Ignore the Page's own activity (e.g. our own published posts or replies).
-    if (!value.from?.id || value.from.id === account.platformAccountId) return false;
+    if (value.from?.id === account.platformAccountId) return false;
     if (value.verb !== 'add') return false;
 
-    const who = value.from.name || 'Someone';
-    const snippet = (value.message || '').trim().slice(0, 140);
+    const who = value.from?.name || 'Someone';
+    const snippet = value.message || '';
+    const rawTime = value.created_time ?? entryTime;
+    const date = rawTime === undefined ? undefined : new Date(
+      typeof rawTime === 'number' || /^\d+$/.test(rawTime) ? Number(rawTime) * 1000 : rawTime,
+    );
+    const stableId = value.item === 'comment' ? value.comment_id : value.item === 'share' ? value.share_id : undefined;
+    const identity = stableId ? [account._id.toString(), value.item, value.verb, stableId]
+      : [account._id.toString(), value.item, value.verb, value.post_id,
+        value.from?.id, value.reaction_type, rawTime, snippet];
+    const metadata = {
+      userId: account.userId.toString(),
+      workspaceId: account.workspaceId.toString(),
+      platforms: ['facebook'],
+      accountName: account.accountName,
+      occurredAt: date && Number.isFinite(date.getTime()) ? date : undefined,
+      eventKey: `facebook:${createHash('sha256').update(JSON.stringify(identity)).digest('hex')}`,
+    };
 
-    if (value.item === 'comment' && value.post_id) {
+    if (['comment', 'reaction', 'like', 'share'].includes(value.item) && value.post_id) {
+      const pagePrefix = `${account.platformAccountId}_`;
+      // Facebook returns bare video IDs on publish and Page-prefixed IDs in feed events.
+      const externalIds = value.post_id.startsWith(pagePrefix)
+        ? [value.post_id, value.post_id.slice(pagePrefix.length)]
+        : [value.post_id, `${pagePrefix}${value.post_id}`];
       const post = await this.postModel
-        .findOne({ 'targets.externalPostId': value.post_id, workspaceId: account.workspaceId, isDeleted: false })
+        .findOne({ targets: { $elemMatch: { externalPostId: { $in: externalIds }, accountId: account._id } }, workspaceId: account.workspaceId, isDeleted: false })
         .select('_id')
         .lean();
 
-      await this.notificationsService.sendGroupedNotification({
-        userId: account.userId.toString(),
-        workspaceId: account.workspaceId.toString(),
-        title: `New comment on your Facebook post`,
-        message: `${who} on ${account.accountName}: ${snippet || 'left a comment'}`,
+      // Engagement here is scoped to posts published from CreatorStack to this Page.
+      if (!post) return false;
+      const reaction = value.reaction_type?.toLowerCase();
+      const subject = value.comment_id && value.item !== 'comment' ? 'a comment on your Facebook post' : 'your Facebook post';
+      const action = value.item === 'comment' ? 'commented on your Facebook post'
+        : value.item === 'share' ? 'shared your Facebook post'
+        : value.item === 'like' || reaction === 'like' ? `liked ${subject}`
+        : `reacted${reaction ? ` (${reaction})` : ''} to ${subject}`;
+
+      await this.notificationsService.sendNotification({
+        ...metadata,
+        eventType: value.item === 'like' ? 'reaction' : value.item,
+        title: `${who} ${action}`,
+        message: snippet || `${who} ${action} on ${account.accountName}.`,
         type: 'info',
         category: 'engagement',
-        link: post ? `/user/posts/view/${post._id}` : '/user/posts',
-        groupKey: `fb-comments:${account._id}:${value.post_id}`,
+        link: `/user/posts/view/${post._id}`,
       });
       return true;
     }
 
     if (value.item === 'post' || value.item === 'status' || value.item === 'photo' || value.item === 'video') {
       await this.notificationsService.sendNotification({
-        userId: account.userId.toString(),
-        workspaceId: account.workspaceId.toString(),
+        ...metadata,
+        eventType: 'visitor_post',
         title: `${who} posted on your Facebook Page`,
         message: `${account.accountName}: ${snippet || 'New visitor post'}`,
         type: 'info',
         category: 'engagement',
+        link: '/user/connected-accounts',
       });
       return true;
     }
 
-    // Reactions, shares, edits, etc. are intentionally not notified to avoid noise.
+    // Removals and unsupported event types do not create new-activity alerts.
     return false;
   }
 }

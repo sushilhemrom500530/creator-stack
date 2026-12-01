@@ -5,6 +5,7 @@ import { IoMdMenu } from "react-icons/io";
 import { FiShoppingCart } from "react-icons/fi";
 import { Moon, Sun } from "lucide-react";
 import { useTheme } from "@/providers/mode-theme";
+import NotificationBell from "@/components/common/notifications/bell";
 
 export default function Header({ navOpened, setNavOpened, user }: any) {
     const { theme, toggleTheme } = useTheme();
@@ -23,6 +24,7 @@ export default function Header({ navOpened, setNavOpened, user }: any) {
                     <div />
 
                     <div className="flex items-center justify-center gap-x-5">
+                        <NotificationBell />
                         <button
                             onClick={toggleTheme}
                             aria-label="Toggle Light and Dark Mode"

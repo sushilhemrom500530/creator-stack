@@ -107,8 +107,8 @@ describe('PublishingService (Facebook publishing)', () => {
 
     expect(saved.status).toBe(PostStatus.FAILED);
     expect(socialAccountsService.markNeedsReauth).toHaveBeenCalledWith(accountId.toString(), expect.any(String));
-    expect(notificationsService.sendNotification).toHaveBeenCalledWith(
-      expect.objectContaining({ category: 'token_expiry', link: '/user/connected-accounts' }),
+    expect(notificationsService.sendNotification).not.toHaveBeenCalledWith(
+      expect.objectContaining({ category: 'token_expiry' }),
     );
   });
 

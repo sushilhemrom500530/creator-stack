@@ -178,6 +178,7 @@ export class InboxService {
     if (!normalized || !normalized.participantId) return { stored: false, duplicate: false };
 
     if (normalized.mid && (await this.messageModel.exists({ platformMessageId: normalized.mid }))) {
+      await this.recoverMessageNotification(account, normalized);
       return { stored: false, duplicate: true };
     }
 
@@ -211,7 +212,10 @@ export class InboxService {
         sentAt: normalized.sentAt,
       });
     } catch (error) {
-      if (isDuplicateKeyError(error)) return { stored: false, duplicate: true, conversationId: conversation._id.toString() };
+      if (isDuplicateKeyError(error)) {
+        await this.recoverMessageNotification(account, normalized);
+        return { stored: false, duplicate: true, conversationId: conversation._id.toString() };
+      }
       throw error;
     }
 
@@ -241,7 +245,7 @@ export class InboxService {
     }
 
     if (normalized.direction === MessageDirection.INBOUND) {
-      await this.notifyInboundMessage(account, conversation, preview);
+      await this.notifyInboundMessage(account, conversation, normalized.text || preview, normalized.mid || undefined, normalized.sentAt);
     }
 
     return { stored: true, duplicate: false, conversationId: conversation._id.toString() };
@@ -273,22 +277,32 @@ export class InboxService {
     account: SocialAccountDocument,
     conversation: ConversationDocument,
     preview: string,
+    messageId?: string,
+    occurredAt?: Date,
   ): Promise<void> {
     const who = conversation.participantName || 'Someone';
-    try {
-      await this.notificationsService.sendGroupedNotification({
-        userId: account.userId.toString(),
-        workspaceId: account.workspaceId.toString(),
-        title: `New Messenger message from ${who}`,
-        message: `${account.accountName}: ${preview || 'New message'}`,
-        type: 'info',
-        category: 'inbox',
-        link: `/user/inbox?conversation=${conversation._id}`,
-        groupKey: `messenger:${conversation._id}`,
-      });
-    } catch (error: any) {
-      this.logger.warn(`Failed to create inbox notification: ${error.message}`);
-    }
+    await this.notificationsService.sendNotification({
+      userId: account.userId.toString(),
+      workspaceId: account.workspaceId.toString(),
+      title: `New Messenger message from ${who}`,
+      message: `${account.accountName}: ${preview || 'New message'}`,
+      type: 'info',
+      category: 'inbox',
+      link: `/user/inbox?conversation=${conversation._id}`,
+      groupKey: `messenger:${conversation._id}`,
+      platforms: [account.platform],
+      accountName: account.accountName,
+      eventType: 'message',
+      eventKey: messageId ? `messenger:${account._id}:${messageId}` : undefined,
+      occurredAt,
+    });
+  }
+
+  private async recoverMessageNotification(account: SocialAccountDocument, message: NormalizedMessage): Promise<void> {
+    if (message.direction !== MessageDirection.INBOUND || !message.mid) return;
+    const conversation = await this.conversationModel.findOne({ socialAccountId: account._id, participantId: message.participantId });
+    if (!conversation) return;
+    await this.notifyInboundMessage(account, conversation, message.text || previewText(message.text, message.attachments), message.mid, message.sentAt);
   }
 
   // ───────────────────────────── Dashboard API ─────────────────────────────

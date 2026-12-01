@@ -118,6 +118,8 @@ export class PublishingService {
           message: 'Your post is prepared. Click to open it and share it to your Facebook account in one step.',
           type: 'info',
           category: 'publishing',
+          platforms: ['facebook'],
+          eventType: 'share_required',
           // Opens the Posts page with this post's Share dialog already open.
           link: `/user/posts?share=${post._id}`,
         });
@@ -131,6 +133,8 @@ export class PublishingService {
           message: `Your post was published to ${platforms}.`,
           type: 'success',
           category: 'publishing',
+          platforms: Array.from(new Set(post.targets.map((t) => t.platform))),
+          eventType: 'published',
           link,
         });
       } else if (post.status === PostStatus.PARTIALLY_PUBLISHED || post.status === PostStatus.FAILED) {
@@ -143,6 +147,8 @@ export class PublishingService {
           message: `Publishing failed for ${failed.length} platform(s). ${detail}`.slice(0, 1000),
           type: 'warning',
           category: 'publishing',
+          platforms: Array.from(new Set(failed.map((t) => t.platform))),
+          eventType: 'publish_failed',
           link,
         });
       }
@@ -241,6 +247,8 @@ export class PublishingService {
   private async flagAccountForReauth(post: PostDocument, accountId: string, accountDoc: any, reason: string) {
     try {
       await this.socialAccountsService.markNeedsReauth(accountId, reason);
+      // Facebook connection alerts are emitted centrally for publishing, inbox and insights.
+      if (accountDoc.platform === SocialPlatform.FACEBOOK) return;
       await this.notificationsService.sendNotification({
         userId: post.userId.toString(),
         workspaceId: post.workspaceId.toString(),
@@ -248,6 +256,9 @@ export class PublishingService {
         message: `"${accountDoc.accountName}" was disconnected by ${accountDoc.platform}. Reconnect it to keep publishing. ${reason}`,
         type: 'error',
         category: 'token_expiry',
+        platforms: [accountDoc.platform],
+        accountName: accountDoc.accountName,
+        eventType: 'reconnect_required',
         link: '/user/connected-accounts',
       });
     } catch (err: any) {
