@@ -10,12 +10,11 @@ import {
   UseGuards,
   HttpCode,
   HttpStatus,
-  DefaultValuePipe,
-  ParseBoolPipe,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { NotificationsService } from './notifications.service';
 import { CreateNotificationDto } from './dto';
+import { ListNotificationsDto } from './dto/list-notifications.dto';
 import { CurrentUser } from '../../common/decorators';
 import { JwtAuthGuard } from '../auth/guards';
 
@@ -36,19 +35,15 @@ export class NotificationsController {
   @ApiQuery({ name: 'unreadOnly', required: false, type: Boolean })
   getUserNotifications(
     @CurrentUser('userId') userId: string,
-    @Query('page') page?: number,
-    @Query('limit') limit?: number,
-    @Query('unreadOnly', new DefaultValuePipe(false), ParseBoolPipe) unreadOnly?: boolean,
-    @Query('platform') platform?: string,
-    @Query('category') category?: string,
+    @Query() query: ListNotificationsDto,
   ) {
     return this.notificationsService.getUserNotifications(
       userId,
-      page ? Number(page) : 1,
-      limit ? Number(limit) : 20,
-      unreadOnly === true || String(unreadOnly) === 'true',
-      platform,
-      category,
+      query.page,
+      query.limit,
+      query.unreadOnly === true,
+      query.platform,
+      query.category,
     );
   }
 

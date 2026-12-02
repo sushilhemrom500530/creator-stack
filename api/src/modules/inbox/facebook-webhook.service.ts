@@ -138,7 +138,7 @@ export class FacebookWebhookService {
     const stableId = value.item === 'comment' ? value.comment_id : value.item === 'share' ? value.share_id : undefined;
     const identity = stableId ? [account._id.toString(), value.item, value.verb, stableId]
       : [account._id.toString(), value.item, value.verb, value.post_id,
-        value.from?.id, value.reaction_type, rawTime, snippet];
+        value.comment_id, value.parent_id, value.from?.id, value.reaction_type, rawTime, snippet];
     const metadata = {
       userId: account.userId.toString(),
       workspaceId: account.workspaceId.toString(),

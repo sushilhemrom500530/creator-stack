@@ -54,7 +54,7 @@ describe('NotificationsService', () => {
     const query = { sort: jest.fn().mockReturnThis(), skip: jest.fn().mockReturnThis(), limit: jest.fn().mockReturnThis(), exec: jest.fn().mockResolvedValue([{ _id: notificationId, title: 'Reconnect Facebook' }]) };
     model.find = jest.fn().mockReturnValue(query);
     const controller = new NotificationsController(service);
-    const payload = await controller.getUserNotifications(userId, -3, 999, false, 'facebook', 'security');
+    const payload = await controller.getUserNotifications(userId, { page: -3, limit: 999, unreadOnly: false, platform: 'facebook' as any, category: 'security' });
     expect(model.find).toHaveBeenCalledWith({ userId: new Types.ObjectId(userId), dismissed: { $ne: true }, platforms: 'facebook', category: { $in: ['security', 'token_expiry'] } });
     expect(query.skip).toHaveBeenCalledWith(0);
     expect(query.limit).toHaveBeenCalledWith(100);

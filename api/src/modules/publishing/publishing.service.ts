@@ -294,7 +294,9 @@ export class PublishingService {
       await this.publishToTarget(post, target);
 
       this.applyAggregateStatus(post);
-      return await post.save();
+      const saved = await post.save();
+      await this.notifyOutcome(saved);
+      return saved;
     } finally {
       this.inFlight.delete(key);
     }
@@ -335,6 +337,19 @@ export class PublishingService {
 
     this.applyAggregateStatus(post);
     post.markModified('targets');
-    return post.save();
+    const saved = await post.save();
+    try {
+      await this.notificationsService.sendNotification({
+        userId: saved.userId.toString(), workspaceId: saved.workspaceId.toString(),
+        title: 'Facebook share marked as complete',
+        message: 'You confirmed that you shared this post on Facebook. Activity on personal profiles cannot be synced through the Facebook Page API.',
+        type: 'success', category: 'publishing', platforms: ['facebook'],
+        eventType: 'share_confirmed', eventKey: `share-confirmed:${postId}:${accountId}`,
+        link: `/user/posts/view/${postId}`,
+      });
+    } catch (error: any) {
+      this.logger.warn(`Failed to notify share confirmation: ${error.message}`);
+    }
+    return saved;
   }
 }

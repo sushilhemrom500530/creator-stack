@@ -175,7 +175,7 @@ export class NotificationsService {
     const [data, total, unreadCount] = await Promise.all([
       this.notificationModel
         .find(query)
-        .sort({ createdAt: -1 })
+        .sort({ createdAt: -1, _id: -1 })
         .skip(skip)
         .limit(limit)
         .exec(),

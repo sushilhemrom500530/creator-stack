@@ -18,7 +18,11 @@
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",
     "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
-    "test:e2e": "jest --config ./test/jest-e2e.json"
+    "test:e2e": "jest --config ./test/jest-e2e.json",
+    "test:notifications:integration": "jest --config ./test/jest-e2e.json --runInBand notifications.e2e-spec.ts",
+    "test:notifications:browser": "jest --config ./test/jest-e2e.json --runInBand notifications.browser.e2e-spec.ts",
+    "notifications:indexes": "node scripts/notification-indexes.cjs",
+    "notifications:health": "node scripts/check-facebook-notifications.cjs"
   },
   "dependencies": {
     "@nestjs/common": "^11.0.1",

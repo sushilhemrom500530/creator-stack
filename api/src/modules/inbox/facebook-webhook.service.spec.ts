@@ -177,5 +177,14 @@ describe('FacebookWebhookService', () => {
       expect(first.eventKey).toBe(second.eventKey);
       expect(first.title).toBe('Someone commented on your Facebook post');
     });
+
+    it('keeps reactions to different comments separate even at the same timestamp', async () => {
+      const value = { item: 'reaction', verb: 'add', post_id: 'PAGE_1_99', reaction_type: 'LIKE', from: { id: 'U1', name: 'Alex' } };
+      await service.handleFeedChange(account, { ...value, comment_id: 'c1' }, 1700000000);
+      await service.handleFeedChange(account, { ...value, comment_id: 'c2' }, 1700000000);
+      const [first, second] = notificationsService.sendNotification.mock.calls.map(([dto]) => dto);
+      expect(first.eventKey).not.toBe(second.eventKey);
+      expect(first.title).toBe('Alex liked a comment on your Facebook post');
+    });
   });
 });

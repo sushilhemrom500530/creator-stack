@@ -39,7 +39,7 @@ export default function NotificationBell() {
             document.removeEventListener("visibilitychange", refresh);
         };
     }, []);
-    return <Link href={pathname.startsWith("/admin") ? "/admin/notifications" : "/user/notifications"} aria-label={`Notifications, ${count} unread`} className="btn relative rounded-lg p-2 text-slate-800 dark:text-zinc-200 hover:bg-primary/10">
+    return <Link href={pathname.startsWith("/admin") ? "/admin/notifications" : "/user/notifications"} aria-label={`Notifications, ${count} unread`} className="btn relative rounded-lg p-2 !text-slate-800 dark:!text-zinc-200 hover:bg-primary/10">
         <Bell size={22} />
         {count > 0 && <span className="absolute -right-1 -top-1 rounded-full bg-primary px-1.5 py-0.5 text-[11px] font-semibold text-white">{count > 99 ? "99+" : count}</span>}
     </Link>;

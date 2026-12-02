@@ -245,4 +245,32 @@ db.notifications.createIndex(
 db.notifications.createIndex({ userId: 1, platforms: 1, createdAt: -1 });
 ```
 
-The unique index is required for concurrent webhook deduplication. No existing indexes need to be dropped.
+The unique index is required for concurrent webhook deduplication.
+
+Messenger message IDs are also unique **per connected account**, so the same Page can deliver to multiple workspaces. Existing installations must replace the old global `platformMessageId_1` index. The checked-in migration creates the replacement first, then removes only that exact obsolete unique index. It does not delete or rewrite messages:
+
+```sh
+cd api
+npm run notifications:indexes
+npm run notifications:indexes -- --apply
+```
+
+The first command only inspects indexes. The migration is repeatable and covered by the MongoDB integration suite.
+
+### Verification and diagnostics
+
+```sh
+cd api
+npm test -- --runInBand
+npm run test:notifications:integration
+npm run test:notifications:browser
+npm run notifications:health
+```
+
+Integration tests use actual Nest HTTP routing, JWT authentication, validation, services, schemas and MongoDB. Each run creates a uniquely named `cs_notif_test_*` database and guards cleanup against the exact generated name. Set `NOTIFICATIONS_TEST_MONGODB_URI` in CI, or use the URI already configured in `api/.env`. Outgoing Meta calls and email delivery are substituted; these tests never publish to Facebook or send email.
+
+Browser tests require UI dependencies installed and the Next dev server running at `http://127.0.0.1:3000`. They run headless Chrome against the real UI, routing notification API requests to the isolated test server. Override `NOTIFICATIONS_TEST_UI_URL` and `NOTIFICATIONS_TEST_BROWSER` when needed. Desktop/light and mobile/dark screenshots are saved under `api/.tmp/notification-browser/`.
+
+Coverage includes publishing and failure alerts, individual engagement events, signed webhook verification, concurrent duplicates, dismissal persistence, recipient isolation, platform/category filters, stable pagination, Messenger read state, multiple workspaces, postbacks without message IDs, browser read/dismiss actions, request failures, filter changes during mutations, focus refresh, and responsive dark mode. Unit tests also cover retry publishing and assisted-share confirmation notifications.
+
+`notifications:health` is read-only. It reports connected Page/profile counts, stored connection health, and the Meta app's actual Page webhook subscription. A Page can report a successful `subscribed_apps` registration while the app itself still has no Page callback. In that case, a public HTTPS callback must be configured before live activity can arrive. A local-only URL cannot receive Meta events.

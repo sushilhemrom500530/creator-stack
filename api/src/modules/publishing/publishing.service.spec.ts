@@ -149,6 +149,15 @@ describe('PublishingService (Facebook publishing)', () => {
     expect(provider.publishPost).not.toHaveBeenCalled();
   });
 
+  it('notifies when retrying a failed target succeeds', async () => {
+    post = makePost(PostTargetStatus.FAILED);
+    mockFind(post);
+    await service.retryTarget(postId.toString(), accountId.toString(), 'user');
+    expect(notificationsService.sendNotification).toHaveBeenCalledWith(expect.objectContaining({
+      eventType: 'published', platforms: ['facebook'], link: `/user/posts/view/${postId}`,
+    }));
+  });
+
   describe('assisted sharing (Facebook personal account)', () => {
     const asProfile = (doc: any) => {
       doc.targets[0].accountId.platformAccountId = 'USER_1';
@@ -183,6 +192,9 @@ describe('PublishingService (Facebook publishing)', () => {
         externalPostUrl: 'https://www.facebook.com/jane/posts/1',
       });
       expect(saved.status).toBe(PostStatus.PUBLISHED);
+      expect(notificationsService.sendNotification).toHaveBeenCalledWith(expect.objectContaining({
+        eventType: 'share_confirmed', eventKey: `share-confirmed:${postId}:${accountId}`,
+      }));
     });
 
     it('rejects links that are not facebook.com', async () => {

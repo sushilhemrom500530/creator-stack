@@ -1,4 +1,5 @@
 import { Subject, filter } from 'rxjs';
+import { createHash } from 'crypto';
 import {
   BadRequestException,
   ForbiddenException,
@@ -146,7 +147,9 @@ export class InboxService {
         direction: MessageDirection.INBOUND,
         senderId: event.sender.id,
         recipientId: event.recipient.id,
-        mid: event.postback.mid || null,
+        mid: event.postback.mid || `postback:${createHash('sha256').update(JSON.stringify([
+          pageId, event.sender.id, event.timestamp, event.postback.title, event.postback.payload,
+        ])).digest('hex')}`,
         text: event.postback.title || event.postback.payload || '',
         attachments: [],
         sentAt,
@@ -177,7 +180,7 @@ export class InboxService {
     const normalized = this.normalizeEvent(account.platformAccountId, event);
     if (!normalized || !normalized.participantId) return { stored: false, duplicate: false };
 
-    if (normalized.mid && (await this.messageModel.exists({ platformMessageId: normalized.mid }))) {
+    if (normalized.mid && (await this.messageModel.exists({ socialAccountId: account._id, platformMessageId: normalized.mid }))) {
       await this.recoverMessageNotification(account, normalized);
       return { stored: false, duplicate: true };
     }

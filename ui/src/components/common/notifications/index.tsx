@@ -40,7 +40,10 @@ export default function NotificationsComponent() {
     const load = useCallback(async (quiet = false) => {
         if (mutation.current) return;
         const version = ++requestVersion.current;
-        if (!quiet) setIsLoading(true);
+        if (!quiet) {
+            setIsLoading(true);
+            setNotifications([]);
+        }
         try {
             const result = await notificationsApi.getNotifications({
                 page, limit: 20, platform: platform === "all" ? undefined : platform,
@@ -118,13 +121,13 @@ export default function NotificationsComponent() {
                 <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-2 text-sm font-medium"><span className="rounded-lg bg-primary/10 px-2.5 py-1 text-primary">{unreadCount} unread</span><span className="text-slate-500 dark:text-zinc-400">Updates every 15 seconds</span></div>
                     <label className="flex items-center gap-2 text-sm text-slate-500 dark:text-zinc-400">Platform
-                        <select value={platform} onChange={e => { setPlatform(e.target.value); setPage(1); }} className="rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-2 text-slate-800 dark:text-zinc-100">
+                        <select disabled={busy} value={platform} onChange={e => { setPlatform(e.target.value); setPage(1); }} className="rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-2 text-slate-800 dark:text-zinc-100 disabled:opacity-50">
                             {platforms.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
                         </select>
                     </label>
                 </div>
                 <div className="flex flex-wrap gap-2" aria-label="Filter notification activity">
-                    {categories.map(([id, name]) => <button key={id} aria-pressed={category === id} onClick={() => { setCategory(id); setPage(1); }} className={`btn rounded-xl px-3 py-2 text-sm font-medium ${category === id ? "bg-primary text-white" : "bg-slate-100 text-slate-600 dark:bg-zinc-800 dark:text-zinc-300"}`}>{name}</button>)}
+                    {categories.map(([id, name]) => <button key={id} disabled={busy} aria-pressed={category === id} onClick={() => { setCategory(id); setPage(1); }} className={`btn rounded-xl px-3 py-2 text-sm font-medium disabled:opacity-50 ${category === id ? "bg-primary text-white" : "bg-slate-100 text-slate-600 dark:bg-zinc-800 dark:text-zinc-300"}`}>{name}</button>)}
                 </div>
                 <p className="text-sm leading-relaxed text-slate-500 dark:text-zinc-400">
                     {!["all", "facebook"].includes(platform)
@@ -141,7 +144,7 @@ export default function NotificationsComponent() {
                         const { Icon, color } = visual(item);
                         const safeLink = item.link?.startsWith("/") && !item.link.startsWith("//") && !item.link.includes("\\") ? item.link : undefined;
                         return <article key={item._id} className={`flex gap-3 p-4 sm:gap-4 sm:p-5 ${item.read ? "" : "bg-primary/[0.035]"}`}>
-                            <div className={`mt-1 shrink-0 rounded-2xl p-3 ${color}`}><Icon size={20} /></div>
+                            <div className={`mt-1 self-start shrink-0 rounded-2xl p-3 ${color}`}><Icon size={20} /></div>
                             <div className="min-w-0 flex-1 space-y-2">
                                 <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-zinc-400">
                                     {(item.platforms || []).map(p => <span key={p} className="rounded-md bg-slate-100 dark:bg-zinc-800 px-2 py-1 font-medium">{platforms.find(([id]) => id === p)?.[1] || p}</span>)}
@@ -152,7 +155,7 @@ export default function NotificationsComponent() {
                                 <p className="text-sm leading-relaxed whitespace-pre-wrap break-words text-slate-600 dark:text-zinc-300">{item.message}</p>
                                 <div className="flex flex-wrap items-center gap-4 text-xs text-slate-500 dark:text-zinc-400">
                                     <time dateTime={item.occurredAt || item.createdAt} className="flex items-center gap-1"><Clock size={13} />{new Date(item.occurredAt || item.createdAt).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</time>
-                                    {safeLink && <Link href={safeLink} onClick={() => { if (!item.read) void update(() => notificationsApi.markAsRead(item._id)); }} className="text-primary font-medium hover:underline">{item.category === "inbox" ? "Open conversation" : item.category === "engagement" && item.eventType !== "visitor_post" ? "View post" : "View details"}</Link>}
+                                    {safeLink && <Link href={safeLink} onClick={() => { if (!item.read) void update(() => notificationsApi.markAsRead(item._id)); }} className="!text-primary dark:!text-violet-400 font-medium hover:underline">{item.category === "inbox" ? "Open conversation" : item.category === "engagement" && item.eventType !== "visitor_post" ? "View post" : "View details"}</Link>}
                                     {!item.read && <button disabled={busy} onClick={() => void update(() => notificationsApi.markAsRead(item._id))} className="btn text-primary font-medium disabled:opacity-50">Mark as read</button>}
                                 </div>
                             </div>
@@ -161,7 +164,7 @@ export default function NotificationsComponent() {
                     })}</div>
                         : <div className="p-12 sm:p-16 text-center"><Bell size={34} className="mx-auto mb-4 text-slate-300 dark:text-zinc-600" /><h2 className="font-semibold">{error ? "Notifications are unavailable" : "No notifications here yet"}</h2><p className="mt-2 text-sm text-slate-500 dark:text-zinc-400">{error ? "Retry to load your latest activity." : "New activity will appear automatically. Try another filter to see more updates."}</p></div>}
             </div>
-            {totalPages > 1 && <div className="flex items-center justify-between text-sm"><span className="text-slate-500 dark:text-zinc-400">{total} notifications · Page {page} of {totalPages}</span><div className="flex gap-2"><button disabled={page <= 1 || isLoading} onClick={() => setPage(p => p - 1)} className="btn rounded-xl border border-slate-200 dark:border-zinc-700 px-3 py-2 disabled:opacity-40">Previous</button><button disabled={page >= totalPages || isLoading} onClick={() => setPage(p => p + 1)} className="btn rounded-xl border border-slate-200 dark:border-zinc-700 px-3 py-2 disabled:opacity-40">Next</button></div></div>}
+            {totalPages > 1 && <div className="flex items-center justify-between text-sm"><span className="text-slate-500 dark:text-zinc-400">{total} notifications · Page {page} of {totalPages}</span><div className="flex gap-2"><button disabled={page <= 1 || isLoading || busy} onClick={() => setPage(p => p - 1)} className="btn rounded-xl border border-slate-200 dark:border-zinc-700 px-3 py-2 disabled:opacity-40">Previous</button><button disabled={page >= totalPages || isLoading || busy} onClick={() => setPage(p => p + 1)} className="btn rounded-xl border border-slate-200 dark:border-zinc-700 px-3 py-2 disabled:opacity-40">Next</button></div></div>}
         </div>
     );
 }

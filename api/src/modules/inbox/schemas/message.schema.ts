@@ -41,7 +41,7 @@ export class Message {
   @Prop({ type: String, enum: SocialPlatform, required: true })
   platform: SocialPlatform;
 
-  /** Platform message id (Messenger `mid`). Unique, so webhook retries/echoes are de-duplicated. */
+  /** Platform message id (Messenger `mid`). Unique per connected account. */
   @Prop({ type: String, default: null })
   platformMessageId?: string | null;
 
@@ -75,6 +75,6 @@ export const MessageSchema = SchemaFactory.createForClass(Message);
 
 MessageSchema.index({ conversationId: 1, sentAt: -1 });
 MessageSchema.index(
-  { platformMessageId: 1 },
+  { socialAccountId: 1, platformMessageId: 1 },
   { unique: true, partialFilterExpression: { platformMessageId: { $type: 'string' } } },
 );
