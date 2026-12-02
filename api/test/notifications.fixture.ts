@@ -13,6 +13,7 @@ import { JwtStrategy } from '../src/modules/auth/strategies/jwt.strategy';
 import { Notification, NotificationSchema } from '../src/modules/notifications/schemas/notification.schema';
 import { NotificationsService } from '../src/modules/notifications/notifications.service';
 import { NotificationsController } from '../src/modules/notifications/notifications.controller';
+import { NotificationEventsService } from '../src/modules/notifications/notification-events.service';
 import { User, UserSchema } from '../src/modules/users/schemas/user.schema';
 import { Workspace, WorkspaceSchema } from '../src/modules/workspaces/schemas/workspace.schema';
 import { Post, PostSchema } from '../src/modules/posts/schemas/post.schema';
@@ -74,7 +75,7 @@ export async function createNotificationFixture() {
       controllers: [NotificationsController, FacebookWebhookController, InboxController, PostsController, SocialAccountsController],
       providers: [
         ...Object.entries(models).map(([name, model]) => ({ provide: getModelToken(name), useValue: model })),
-        NotificationsService, FacebookWebhookService, InboxService, SocialAccountsService,
+        NotificationsService, NotificationEventsService, FacebookWebhookService, InboxService, SocialAccountsService,
         PostsService, PublishingService, FacebookPostInsightsService, JwtStrategy,
         { provide: ConfigService, useValue: new ConfigService({ jwt: { secret }, social: { meta: { appSecret, webhookVerifyToken: 'test-verify-token' } } }) },
         { provide: MailService, useValue: mail },
@@ -83,6 +84,7 @@ export async function createNotificationFixture() {
       ],
     }).compile();
     app = module.createNestApplication({ rawBody: true, logger: false });
+    app.enableCors({ origin: true, credentials: true });
     app.setGlobalPrefix('api');
     app.enableVersioning({ type: VersioningType.URI, defaultVersion: '1' });
     app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true, transformOptions: { enableImplicitConversion: true } }));
@@ -106,6 +108,7 @@ export async function createNotificationFixture() {
   return {
     app, connection, models, ownerId, otherId, workspaceId, accountId, token, otherToken, expiredToken, mail, externalProvider,
     service: app.get(NotificationsService) as NotificationsService,
+    shortLivedToken: (seconds: number) => jwt.sign({ sub: ownerId.toString() }, { expiresIn: seconds }),
     sign: (body: string) => `sha256=${createHmac('sha256', appSecret).update(body).digest('hex')}`,
     async reset() {
       assertTestDatabase();

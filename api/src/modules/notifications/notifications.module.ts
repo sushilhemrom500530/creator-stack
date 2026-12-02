@@ -5,6 +5,7 @@ import { NotificationsController } from './notifications.controller';
 import { Notification, NotificationSchema } from './schemas/notification.schema';
 import { User, UserSchema } from '../users/schemas/user.schema';
 import { MailModule } from '../mail/mail.module';
+import { NotificationEventsService } from './notification-events.service';
 
 @Module({
   imports: [
@@ -15,7 +16,7 @@ import { MailModule } from '../mail/mail.module';
     MailModule,
   ],
   controllers: [NotificationsController],
-  providers: [NotificationsService],
+  providers: [NotificationsService, NotificationEventsService],
   exports: [NotificationsService],
 })
 export class NotificationsModule {}

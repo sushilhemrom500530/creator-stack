@@ -53,7 +53,7 @@ describe('NotificationsService', () => {
   it('filters all stored results, bounds pagination, and preserves the HTTP envelope', async () => {
     const query = { sort: jest.fn().mockReturnThis(), skip: jest.fn().mockReturnThis(), limit: jest.fn().mockReturnThis(), exec: jest.fn().mockResolvedValue([{ _id: notificationId, title: 'Reconnect Facebook' }]) };
     model.find = jest.fn().mockReturnValue(query);
-    const controller = new NotificationsController(service);
+    const controller = new NotificationsController(service, {} as any);
     const payload = await controller.getUserNotifications(userId, { page: -3, limit: 999, unreadOnly: false, platform: 'facebook' as any, category: 'security' });
     expect(model.find).toHaveBeenCalledWith({ userId: new Types.ObjectId(userId), dismissed: { $ne: true }, platforms: 'facebook', category: { $in: ['security', 'token_expiry'] } });
     expect(query.skip).toHaveBeenCalledWith(0);
@@ -73,7 +73,7 @@ describe('NotificationsService', () => {
 
   it('does not allow the manual endpoint to notify a different user', async () => {
     const send = jest.spyOn(service, 'sendNotification').mockResolvedValue({} as any);
-    await new NotificationsController(service).createNotification({ userId: new Types.ObjectId().toString(), title: 'Title', message: 'Message', workspaceId: new Types.ObjectId().toString() }, userId);
+    await new NotificationsController(service, {} as any).createNotification({ userId: new Types.ObjectId().toString(), title: 'Title', message: 'Message', workspaceId: new Types.ObjectId().toString() }, userId);
     expect(send).toHaveBeenCalledWith(expect.objectContaining({ userId, workspaceId: undefined }));
   });
 });

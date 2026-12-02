@@ -13,6 +13,7 @@ describe('Notifications: browser against real test API and MongoDB', () => {
   let apiOrigin: string;
   let listFailure = false;
   let readDelay = 0;
+  let streamUnavailable = false;
   const clientErrors: string[] = [];
   const frontend = process.env.NOTIFICATIONS_TEST_UI_URL || 'http://127.0.0.1:3000';
   const screenshotDir = resolve(__dirname, '../.tmp/notification-browser');
@@ -29,6 +30,7 @@ describe('Notifications: browser against real test API and MongoDB', () => {
     clientErrors.length = 0;
     listFailure = false;
     readDelay = 0;
+    streamUnavailable = false;
     context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
     await context.addInitScript(token => {
       localStorage.setItem('token', token);
@@ -37,7 +39,7 @@ describe('Notifications: browser against real test API and MongoDB', () => {
     page = await context.newPage();
     page.on('pageerror', error => clientErrors.push(error.message));
     // Redirect only notification API requests to the isolated real API. No response fixtures.
-    await page.route(/\/notifications(?:\/|\?|$)/, async route => {
+    await context.route(/\/notifications(?:\/|\?|$)/, async route => {
       if (!['fetch', 'xhr'].includes(route.request().resourceType())) return route.continue();
       const requested = new URL(route.request().url());
       if (listFailure && /\/notifications$/.test(requested.pathname)) {
@@ -45,11 +47,18 @@ describe('Notifications: browser against real test API and MongoDB', () => {
       }
       if (readDelay && requested.pathname.endsWith('/read')) await new Promise(resolve => setTimeout(resolve, readDelay));
       const suffix = requested.pathname.slice(requested.pathname.indexOf('/notifications')) + requested.search;
+      // Continue the actual network stream: route.fetch would buffer it until closure.
+      if (requested.pathname.endsWith('/notifications/events')) {
+        if (streamUnavailable) return route.fulfill({ status: 503, body: 'Stream temporarily unavailable' });
+        return route.continue({ url: `${apiOrigin}/api/v1${suffix}` });
+      }
       const response = await route.fetch({ url: `${apiOrigin}/api/v1${suffix}` });
       await route.fulfill({ response });
     });
   });
   afterEach(async () => {
+    // Live updates can start REST reads just before teardown; let those route handlers finish.
+    await context?.unrouteAll({ behavior: 'wait' });
     await context?.close();
     expect(clientErrors).toEqual([]);
   });
@@ -67,6 +76,56 @@ describe('Notifications: browser against real test API and MongoDB', () => {
     await uiExpect(page.getByRole('heading', { name: 'Notifications', exact: true })).toBeVisible();
     await uiExpect(page.getByText('Loading notifications…')).toHaveCount(0, { timeout: 30000 });
   };
+
+  it('pushes new activity to the list and bell through one stream without periodic REST polling', async () => {
+    let streams = 0;
+    let snapshots = 0;
+    page.on('request', request => {
+      const path = new URL(request.url()).pathname;
+      if (path.endsWith('/notifications/events')) streams++;
+      if (path.endsWith('/notifications') && request.resourceType() === 'fetch') snapshots++;
+    });
+    await open();
+    await uiExpect(page.getByText('Live updates', { exact: true })).toBeVisible({ timeout: 15000 });
+    await add('Pushed Facebook comment');
+    await uiExpect(page.getByRole('heading', { name: 'Pushed Facebook comment' })).toBeVisible({ timeout: 5000 });
+    await uiExpect(page.getByRole('link', { name: 'Notifications, 1 unread', exact: true })).toBeVisible();
+    await page.waitForTimeout(500);
+    const before = snapshots;
+    await page.waitForTimeout(16000);
+    expect(snapshots).toBe(before);
+    expect(streams).toBe(1);
+  });
+
+  it('recovers missed activity after an offline connection and synchronizes read state across tabs', async () => {
+    await open();
+    await uiExpect(page.getByText('Live updates', { exact: true })).toBeVisible({ timeout: 15000 });
+    await context.setOffline(true);
+    await add('Arrived while offline');
+    await context.setOffline(false);
+    await uiExpect(page.getByRole('heading', { name: 'Arrived while offline' })).toBeVisible({ timeout: 15000 });
+    const second = await context.newPage();
+    await second.goto(`${frontend}/user/notifications`, { waitUntil: 'domcontentloaded' });
+    await uiExpect(second.getByText('Live updates', { exact: true })).toBeVisible({ timeout: 15000 });
+    await uiExpect(second.getByRole('link', { name: 'Notifications, 1 unread', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Mark as read', exact: true }).click();
+    await uiExpect(second.getByRole('link', { name: 'Notifications, 0 unread', exact: true })).toBeVisible({ timeout: 5000 });
+    await uiExpect(second.getByRole('button', { name: 'Mark as read', exact: true })).toHaveCount(0);
+    await second.close();
+  });
+
+  it('uses fallback refresh while streaming is unavailable and returns to live delivery', async () => {
+    streamUnavailable = true;
+    await open();
+    await uiExpect(page.getByText('No notifications here yet')).toBeVisible();
+    await add('Fallback notification');
+    await uiExpect(page.getByRole('heading', { name: 'Fallback notification' })).toBeVisible({ timeout: 40000 });
+    streamUnavailable = false;
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await uiExpect(page.getByText('Live updates', { exact: true })).toBeVisible({ timeout: 15000 });
+    await add('Streaming restored');
+    await uiExpect(page.getByRole('heading', { name: 'Streaming restored' })).toBeVisible({ timeout: 5000 });
+  });
 
   it('renders real notifications, filters by platform and category, and persists read/dismiss counts', async () => {
     await add('Facebook comment');

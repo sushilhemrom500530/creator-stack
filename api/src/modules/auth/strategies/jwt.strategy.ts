@@ -7,6 +7,7 @@ export interface JwtPayload {
   sub: string;
   email: string;
   roles?: string[];
+  exp?: number;
 }
 
 @Injectable()
@@ -23,6 +24,6 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     if (!payload || !payload.sub) {
       throw new UnauthorizedException('Invalid Token: Please provide valid token.');
     }
-    return { sub: payload.sub, id: payload.sub, email: payload.email, roles: payload.roles };
+    return { sub: payload.sub, id: payload.sub, email: payload.email, roles: payload.roles, exp: payload.exp };
   }
 }

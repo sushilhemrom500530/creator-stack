@@ -17,9 +17,84 @@ describe('Notifications: real HTTP and MongoDB', () => {
   const feed = (item = 'comment', id = 'c1', extra: object = {}) => ({ object: 'page', entry: [{ id: '123', time: 1700000000, changes: [{ field: 'feed', value: { item, verb: 'add', post_id: '123_456', from: { id: 'visitor', name: 'Alex' }, ...(item === 'comment' ? { comment_id: id } : { share_id: id }), ...extra } }] }] });
   const messenger = (mid = 'm1', extra: object = {}) => ({ object: 'page', entry: [{ id: '123', time: 1700000000, messaging: [{ sender: { id: 'visitor' }, recipient: { id: '123' }, timestamp: 1700000000000, message: { mid, text: 'A real persisted test message' }, ...extra }] }] });
 
-  beforeAll(async () => { f = await createNotificationFixture(); });
+  beforeAll(async () => { f = await createNotificationFixture(); await f.app.listen(0, '127.0.0.1'); });
   beforeEach(async () => { await f.reset(); });
   afterAll(async () => { if (f) await f.close(); });
+
+  async function openStream(token: string) {
+    const controller = new AbortController();
+    const response = await fetch(`${await f.app.getUrl()}${url}/events`, {
+      headers: { Authorization: `Bearer ${token}` }, signal: controller.signal,
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toContain('text/event-stream');
+    expect(response.headers.get('cache-control')).toContain('no-transform');
+    const events: Array<{ type: string }> = [];
+    let ended = false;
+    const task = (async () => {
+      const reader = response.body!.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      try {
+        for (;;) {
+          const chunk = await reader.read();
+          if (chunk.done) break;
+          buffer += decoder.decode(chunk.value, { stream: true });
+          let boundary: number;
+          while ((boundary = buffer.indexOf('\n\n')) >= 0) {
+            const frame = buffer.slice(0, boundary);
+            buffer = buffer.slice(boundary + 2);
+            if (frame.startsWith('data: ')) events.push(JSON.parse(frame.slice(6)));
+          }
+        }
+      } catch (error) { if (!controller.signal.aborted) throw error; }
+      finally { ended = true; reader.releaseLock(); }
+    })();
+    return { events, ended: () => ended, close: async () => { controller.abort(); await task; } };
+  }
+
+  async function eventually(predicate: () => boolean, timeout = 10000) {
+    const end = Date.now() + timeout;
+    while (!predicate() && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 20));
+    expect(predicate()).toBe(true);
+  }
+
+  it('pushes database changes only to their recipient, including read and dismiss operations', async () => {
+    await http().get(`${url}/events`).expect(401);
+    await http().get(`${url}/events`).set('Authorization', `Bearer ${f.expiredToken}`).expect(401);
+    const owner = await openStream(f.token);
+    const other = await openStream(f.otherToken);
+    try {
+      await eventually(() => owner.events.some(e => e.type === 'ready') && other.events.some(e => e.type === 'ready'));
+      // Native collection writes bypass NotificationsService, as a separate worker would.
+      const row = await f.models.Notification.collection.insertOne({ userId: f.ownerId, title: 'Worker event', message: 'Private details', read: false, dismissed: false, createdAt: new Date() });
+      await eventually(() => owner.events.some(e => e.type === 'change'));
+      expect(other.events).toEqual([{ type: 'ready' }]);
+      let changes = owner.events.length;
+      await http().patch(`${url}/${row.insertedId}/read`).set(auth()).expect(200);
+      await eventually(() => owner.events.length > changes);
+      changes = owner.events.length;
+      await http().delete(`${url}/${row.insertedId}`).set(auth()).expect(200);
+      await eventually(() => owner.events.length > changes);
+      expect(owner.events.every(e => Object.keys(e).join() === 'type')).toBe(true);
+      expect(other.events).toEqual([{ type: 'ready' }]);
+    } finally { await Promise.all([owner.close(), other.close()]); }
+  });
+
+  it('ends a stream at JWT expiry and restores the database snapshot on a new connection', async () => {
+    const stream = await openStream(f.shortLivedToken(3));
+    try {
+      await eventually(() => stream.ended());
+      expect(stream.events).toContainEqual({ type: 'reconnect' });
+    } finally { await stream.close(); }
+    await f.service.sendNotification({ userId: f.ownerId.toString(), title: 'While disconnected', message: 'Recovered' });
+    const resumed = await openStream(f.token);
+    try {
+      await eventually(() => resumed.events.some(e => e.type === 'ready'));
+      const response = await http().get(url).set(auth()).expect(200);
+      expect(response.body.data[0].title).toBe('While disconnected');
+    } finally { await resumed.close(); }
+  });
 
   it('enforces real JWT authentication and rejects expired or malformed tokens', async () => {
     await http().get(url).expect(401);

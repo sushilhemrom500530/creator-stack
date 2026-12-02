@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Bell, CheckCheck, Clock, Share2, ShieldAlert, Trash2, RefreshCw, AlertCircle, CheckCircle2, Info, MessageCircle, Heart, Inbox } from "lucide-react";
 import Link from "next/link";
 import { notificationsApi } from "@/lib/api";
+import { useNotificationStream } from "@/hooks/use-notification-stream";
 
 type NotificationItem = Awaited<ReturnType<typeof notificationsApi.getNotifications>>["data"][number];
 const platforms = [
@@ -68,17 +69,12 @@ export default function NotificationsComponent() {
         }
     }, [page, platform, category]);
 
+    const connection = useNotificationStream(() => { void load(true); });
+
     useEffect(() => {
         void load();
-        const refresh = () => { if (document.visibilityState === "visible") void load(true); };
-        const timer = window.setInterval(refresh, 15000);
-        window.addEventListener("focus", refresh);
-        document.addEventListener("visibilitychange", refresh);
         return () => {
             ++requestVersion.current;
-            clearInterval(timer);
-            window.removeEventListener("focus", refresh);
-            document.removeEventListener("visibilitychange", refresh);
         };
     }, [load]);
 
@@ -119,7 +115,7 @@ export default function NotificationsComponent() {
 
             <div className="card p-5 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex items-center gap-2 text-sm font-medium"><span className="rounded-lg bg-primary/10 px-2.5 py-1 text-primary">{unreadCount} unread</span><span className="text-slate-500 dark:text-zinc-400">Updates every 15 seconds</span></div>
+                    <div className="flex flex-wrap items-center gap-2 text-sm font-medium"><span className="rounded-lg bg-primary/10 px-2.5 py-1 text-primary">{unreadCount} unread</span><span role="status" className="text-slate-500 dark:text-zinc-400">{connection === 'live' ? 'Live updates' : connection === 'unauthorized' ? 'Sign in to receive updates' : connection === 'offline' ? 'Offline — updates paused' : connection === 'reconnecting' ? 'Reconnecting…' : 'Connecting to live updates…'}</span></div>
                     <label className="flex items-center gap-2 text-sm text-slate-500 dark:text-zinc-400">Platform
                         <select disabled={busy} value={platform} onChange={e => { setPlatform(e.target.value); setPage(1); }} className="rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-2 text-slate-800 dark:text-zinc-100 disabled:opacity-50">
                             {platforms.map(([id, name]) => <option key={id} value={id}>{name}</option>)}

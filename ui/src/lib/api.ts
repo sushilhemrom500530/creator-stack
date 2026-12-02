@@ -388,6 +388,10 @@ export const analyticsApi = {
 
 // Notifications & Alerts API Endpoints
 export const notificationsApi = {
+  openEvents: (signal: AbortSignal) => fetch(`${API_BASE_URL}/notifications/events`, {
+    headers: { Accept: 'text/event-stream', Authorization: `Bearer ${getAuthToken() || ''}` },
+    cache: 'no-store', signal,
+  }),
   getNotifications: (params?: { page?: number; limit?: number; unreadOnly?: boolean; platform?: string; category?: string }) =>
     request<{
       data: Array<{

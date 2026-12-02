@@ -10,20 +10,55 @@ import {
   UseGuards,
   HttpCode,
   HttpStatus,
+  Res,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { NotificationsService } from './notifications.service';
 import { CreateNotificationDto } from './dto';
 import { ListNotificationsDto } from './dto/list-notifications.dto';
 import { CurrentUser } from '../../common/decorators';
 import { JwtAuthGuard } from '../auth/guards';
+import { NotificationEventsService } from './notification-events.service';
 
 @ApiTags('Notifications & Alerts')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard)
 @Controller('notifications')
 export class NotificationsController {
-  constructor(private readonly notificationsService: NotificationsService) {}
+  constructor(
+    private readonly notificationsService: NotificationsService,
+    private readonly notificationEvents: NotificationEventsService,
+  ) {}
+
+  @Get('events')
+  @ApiOperation({ summary: 'Stream notification changes for the authenticated recipient' })
+  events(@CurrentUser('userId') userId: string, @CurrentUser('exp') expiresAt: number | undefined, @Res() response: Response) {
+    response.setHeader('Content-Type', 'text/event-stream');
+    response.setHeader('Cache-Control', 'no-cache, no-transform');
+    response.setHeader('X-Accel-Buffering', 'no');
+    response.flushHeaders();
+    const write = (frame: string) => {
+      if (!response.destroyed && !response.writableEnded && !response.write(frame)) response.end();
+    };
+    const send = (event: object) => write(`data: ${JSON.stringify(event)}\n\n`);
+    let unsubscribe = () => {};
+    const heartbeat = setInterval(() => write(': heartbeat\n\n'), 15000);
+    // Revalidate authorization regularly, and never keep a stream beyond its JWT expiry.
+    const lifetime = Math.max(0, Math.min(60000, expiresAt ? expiresAt * 1000 - Date.now() : 60000));
+    const expiry = setTimeout(() => { send({ type: 'reconnect' }); response.end(); }, lifetime);
+    response.once('close', () => {
+      clearInterval(heartbeat);
+      clearTimeout(expiry);
+      unsubscribe();
+    });
+    write(': connected\n\n');
+    unsubscribe = this.notificationEvents.subscribe(userId, event => {
+      send(event);
+      if (event.type === 'retry') response.end();
+    });
+    if (response.destroyed || response.writableEnded) unsubscribe();
+  }
 
   /**
    * Get paginated notifications for current user
