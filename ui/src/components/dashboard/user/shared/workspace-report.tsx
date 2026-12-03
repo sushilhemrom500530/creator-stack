@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Spin } from "antd";
-import { BarChart3, Bell, CalendarDays, CheckCircle2, Heart, Layers, MessageSquare, Plus, RefreshCw, Users } from "lucide-react";
+import { BarChart3, Bell, CalendarDays, CheckCircle2, Download, Heart, Layers, MessageSquare, Plus, RefreshCw, Users } from "lucide-react";
 import { FaFacebook, FaInstagram, FaLinkedin, FaPinterest, FaThreads, FaTiktok, FaXTwitter, FaYoutube } from "react-icons/fa6";
 import { analyticsApi } from "@/lib/api";
 import type { AccountMetrics, ReportingPost, WorkspaceReport } from "@/types/reporting";
@@ -101,6 +101,18 @@ function ReportBody({ workspaceId, analytics = false }: { workspaceId: string; a
     const views = totalMetric("views"), likes = totalMetric("likes"), engagements = totalMetric("engagements"), pageLikes = totalMetric("pageLikes");
     const coverage = (count: number) => `${count} of ${selected.length} accounts reporting · ${timeframe.replace("d", " days")}`;
     const max = Math.max(1, ...(report?.timeline.map((d) => d.published) || []));
+    const exportReport = () => {
+        const rows: (string | number | null | undefined)[][] = [["Account", "Platform", "Period", "Followers", "Published", "Views", "Interactions", "Likes", "Comments", "Shares", "Metrics refreshed", "Availability"]];
+        for (const a of selected) rows.push([a.name, platformName(a.platform), timeframe, values[a.id]?.followers ?? a.followers, a.published, values[a.id]?.views, values[a.id]?.engagements, values[a.id]?.likes, values[a.id]?.comments, values[a.id]?.shares, values[a.id]?.fetchedAt, values[a.id]?.note || ""]);
+        const escape = (value: string | number | null | undefined) => {
+            let cell = value == null ? "Unavailable" : String(value);
+            if (/^[=+@\-\t\r]/.test(cell)) cell = "'" + cell;
+            return '"' + cell.replaceAll('"', '""') + '"';
+        };
+        const url = URL.createObjectURL(new Blob(["\uFEFF" + rows.map((r) => r.map(escape).join(",")).join("\r\n")], { type: "text/csv;charset=utf-8" }));
+        const anchor = document.createElement("a"); anchor.href = url; anchor.download = `creator-stack-analytics-${timeframe}.csv`; anchor.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+    };
 
     return <div className="space-y-6 p-4 text-slate-800 sm:p-6 dark:text-zinc-100">
         <header className="card flex flex-wrap items-center justify-between gap-5 p-6 dark:bg-[#1A1D21]">
@@ -116,6 +128,7 @@ function ReportBody({ workspaceId, analytics = false }: { workspaceId: string; a
                 {accounts.map((a) => <button key={a.id} aria-pressed={accountId === a.id} onClick={() => setAccountId(a.id)} className={`${reportControl} shrink-0 ${accountId === a.id ? "!border-primary !bg-primary/10 text-primary" : ""}`}><PlatformIcon platform={a.platform} /><span>{a.name}<span className={`ml-2 text-xs ${muted}`}>{platformName(a.platform)}</span></span></button>)}
             </div>
             <select aria-label="Reporting period" value={timeframe} onChange={(e) => setTimeframe(e.target.value)} className={reportControl}>{[7, 30, 90].map((n) => <option key={n} value={`${n}d`}>Last {n} days</option>)}</select>
+            {analytics && <button className={reportControl} onClick={exportReport} disabled={!report || !selected.length || selected.some((a) => values[a.id] === undefined)}><Download size={16} /> Export CSV</button>}
         </div>
         {error?.key === key && <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">{error.message} {report && "Showing the last successful report."} <button className="underline" onClick={() => setRevision((r) => r + 1)}>Retry</button></div>}
         {!report && error?.key !== key && <div role="status" className="card py-20 text-center"><Spin /><p className={`mt-3 text-sm ${muted}`}>Loading your workspace…</p></div>}
@@ -132,6 +145,7 @@ function ReportBody({ workspaceId, analytics = false }: { workspaceId: string; a
                 <Link href="/user/inbox" className="card p-5 dark:bg-[#1A1D21]"><MessageSquare size={20} className="text-primary" /><h2 className="mt-3 font-semibold">Keep the conversation going</h2><p className={`mt-2 text-sm ${muted}`}>{sum("unreadMessages")} unread messages across {selected.reduce((n, a) => n + a.conversations, 0)} synced conversations.</p><span className="mt-3 inline-block text-sm font-semibold text-primary">Open inbox</span></Link>
                 <Link href="/user/notifications" className="card p-5 dark:bg-[#1A1D21]"><Bell size={20} className="text-primary" /><h2 className="mt-3 font-semibold">Activity & alerts</h2><p className={`mt-2 text-sm ${muted}`}>{report.unreadNotifications} unread workspace alerts. {sum("failed")} account publications need attention.</p><span className="mt-3 inline-block text-sm font-semibold text-primary">View notifications</span></Link>
             </div>}
+            {analytics && <section className="card overflow-hidden dark:bg-[#1A1D21]"><div className="p-6"><h2 className="text-lg font-semibold">Engagement breakdown</h2><p className={`mt-1 text-sm ${muted}`}>Reported interactions for your selected period. Page likes are lifetime totals.</p></div><div className="overflow-x-auto"><table className="w-full min-w-[640px] text-left text-sm"><thead className={`bg-slate-50 dark:bg-zinc-800 ${muted}`}><tr>{["Account", "Post likes", "Comments / replies", "Shares / reposts", "Page likes"].map((h) => <th key={h} className="px-6 py-3 font-medium">{h}</th>)}</tr></thead><tbody>{selected.map((a) => <tr key={a.id} className="border-t border-slate-100 dark:border-zinc-800"><th className="px-6 py-4 font-medium">{a.name}</th>{(["likes", "comments", "shares", "pageLikes"] as const).map((field) => <td key={field} className="px-6 py-4 tabular-nums">{number(values[a.id]?.[field])}</td>)}</tr>)}</tbody></table></div></section>}
             <div className="grid gap-6 lg:grid-cols-3">
                 <section className="card p-6 lg:col-span-2 dark:bg-[#1A1D21]">
                     <div className="flex items-start justify-between gap-3"><div><h2 className="text-lg font-semibold">Publishing activity</h2><p className={`mt-1 text-sm ${muted}`}>Successful account publications by day · UTC</p></div><span className="rounded-lg bg-primary/10 px-3 py-1.5 text-sm font-semibold text-primary">{sum("published")} published</span></div>
