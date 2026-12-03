@@ -166,6 +166,7 @@ export interface CalendarEntry {
   preview: string;
   status: 'draft' | 'scheduled' | 'publishing' | 'published' | 'partially_published' | 'awaiting_share' | 'failed' | 'archived';
   platforms: string[];
+  accountIds: string[];
   userId: { _id: string; name?: string } | null;
   isMine: boolean;
 }

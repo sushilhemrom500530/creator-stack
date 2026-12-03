@@ -106,6 +106,7 @@ export class PostsService {
         calendarAt: 1, status: 1, userId: 1,
         preview: { $substrCP: [{ $ifNull: ['$baseContent', ''] }, 0, 180] },
         platforms: { $setUnion: [{ $ifNull: ['$targets.platform', []] }, []] },
+        accountIds: { $setUnion: [{ $ifNull: ['$targets.accountId', []] }, []] },
         isMine: { $eq: ['$userId', new Types.ObjectId(userId)] },
       } },
     ]);

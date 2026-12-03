@@ -39,8 +39,14 @@ export default function PublishDialog(props: Props) {
 }
 
 function PublishDialogBody({ submitting, accountCount, hasAssistedTargets, onCancel, onConfirm }: Props) {
-    const [mode, setMode] = useState<"now" | "schedule">("now");
-    const [when, setWhen] = useState<Dayjs | null>(() => dayjs(defaultScheduleTime()));
+    const [requestedDate] = useState(() => {
+        const value = new URLSearchParams(window.location.search).get("date");
+        if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+        const parsed = dayjs(`${value}T09:00:00`);
+        return parsed.isValid() && parsed.format("YYYY-MM-DD") === value ? parsed : null;
+    });
+    const [mode, setMode] = useState<"now" | "schedule">(requestedDate ? "schedule" : "now");
+    const [when, setWhen] = useState<Dayjs | null>(() => requestedDate || dayjs(defaultScheduleTime()));
     const [touched, setTouched] = useState(false);
 
     const scheduleError = mode === "schedule" ? validateScheduleTime(when?.toDate() ?? null) : null;
