@@ -9,13 +9,25 @@ import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiQuery } from '@ne
 import { AnalyticsService } from './analytics.service';
 import { CurrentUser } from '../../common/decorators';
 import { JwtAuthGuard } from '../auth/guards';
+import { WorkspaceReportingService } from './workspace-reporting.service';
+import { ReportingQueryDto } from './reporting-query.dto';
 
 @ApiTags('Cross-Platform Analytics')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard)
 @Controller('analytics')
 export class AnalyticsController {
-  constructor(private readonly analyticsService: AnalyticsService) {}
+  constructor(private readonly analyticsService: AnalyticsService, private readonly reporting: WorkspaceReportingService) {}
+
+  @Get('workspace-report')
+  report(@Query() query: ReportingQueryDto, @CurrentUser('userId') userId: string) {
+    return this.reporting.report(query, userId);
+  }
+
+  @Get('account-metrics')
+  accountMetrics(@Query() query: ReportingQueryDto, @CurrentUser('userId') userId: string) {
+    return this.reporting.accountMetrics(query, userId);
+  }
 
   /**
    * Get cross-platform metrics overview
