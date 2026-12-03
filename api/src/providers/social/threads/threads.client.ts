@@ -192,11 +192,11 @@ export class ThreadsClient {
     if (since) url += `&since=${since}`;
     if (until) url += `&until=${until}`;
 
-    const response = await fetch(url, { method: 'GET' });
+    const response = await fetch(url, { method: 'GET', signal: AbortSignal.timeout(30_000) });
     const data = await response.json();
 
     if (!response.ok || data.error) {
-      this.logger.warn(`Failed to fetch Threads insights: ${JSON.stringify(data.error || data)}`);
+      this.logger.warn('Threads insights unavailable for this connection.');
       return { data: [] };
     }
 

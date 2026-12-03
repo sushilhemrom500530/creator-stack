@@ -1,3 +1,5 @@
+import type { AccountMetrics, WorkspaceReport } from '@/types/reporting';
+
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL;
 
 export function getAuthToken(): string | null {
@@ -364,6 +366,10 @@ export const aiApi = {
 
 // Analytics API Endpoints
 export const analyticsApi = {
+  getWorkspaceReport: (workspaceId: string, timeframe: string, accountId?: string, signal?: AbortSignal) =>
+    request<WorkspaceReport>('/analytics/workspace-report', { params: { workspaceId, timeframe, accountId }, signal }),
+  getAccountMetrics: (workspaceId: string, timeframe: string, accountId: string, signal?: AbortSignal) =>
+    request<AccountMetrics>('/analytics/account-metrics', { params: { workspaceId, timeframe, accountId }, signal }),
   getOverview: (workspaceId: string, timeframe = '30d') =>
     api.get<{
       timeframe: string;

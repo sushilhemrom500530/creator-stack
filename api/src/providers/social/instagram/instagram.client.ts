@@ -163,17 +163,17 @@ export class InstagramClient {
     since?: number,
     until?: number,
   ): Promise<InstagramInsightsResponse> {
-    const metrics = 'impressions,reach,profile_views,total_interactions';
+    const metrics = 'views,reach,total_interactions,likes,comments,shares';
     let url = `${this.getGraphApiUrl()}/${igUserId}/insights?metric=${metrics}&metric_type=total_value&period=day&access_token=${pageAccessToken}`;
 
     if (since) url += `&since=${since}`;
     if (until) url += `&until=${until}`;
 
-    const response = await fetch(url, { method: 'GET' });
+    const response = await fetch(url, { method: 'GET', signal: AbortSignal.timeout(30_000) });
     const data = await response.json();
 
     if (!response.ok || data.error) {
-      this.logger.warn(`Failed to fetch Instagram insights: ${JSON.stringify(data.error || data)}`);
+      this.logger.warn('Instagram insights unavailable for this connection.');
       return { data: [] };
     }
 

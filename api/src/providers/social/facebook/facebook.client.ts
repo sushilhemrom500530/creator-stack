@@ -224,16 +224,14 @@ export class FacebookClient {
     until?: number,
   ): Promise<FacebookInsightsResponse> {
     const metrics = [
-      'page_impressions',
-      'page_impressions_unique',
-      'page_engaged_users',
+      'page_media_view',
       'page_post_engagements',
     ].join(',');
 
     try {
       return await this.graphRequest<FacebookInsightsResponse>('GET', `${pageId}/insights`, {
         accessToken: pageAccessToken,
-        query: { metric: metrics, since, until },
+        query: { metric: metrics, period: 'day', since, until },
         fallbackError: 'Failed to fetch Facebook Page insights',
       });
     } catch (error: any) {

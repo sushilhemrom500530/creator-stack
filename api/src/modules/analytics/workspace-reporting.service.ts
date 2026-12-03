@@ -3,7 +3,7 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { Workspace, WorkspaceDocument } from '../workspaces/schemas/workspace.schema';
 import { SocialAccount, SocialAccountDocument } from '../social-accounts/schemas/social-account.schema';
-import { Post, PostDocument } from '../posts/schemas/post.schema';
+import { Post, PostDocument, PostStatus } from '../posts/schemas/post.schema';
 import { Conversation, ConversationDocument } from '../inbox/schemas/conversation.schema';
 import { Notification, NotificationDocument } from '../notifications/schemas/notification.schema';
 import { SocialProviderFactory } from '../../providers/social/social-provider.factory';
@@ -82,7 +82,7 @@ export class WorkspaceReportingService {
         { $sort: { _id: 1 } },
       ]),
       this.posts.find(match).select('baseContent status scheduledAt publishedAt createdAt targets.platform').sort({ createdAt: -1 }).limit(5).lean(),
-      this.posts.find({ ...match, status: 'scheduled' }).select('baseContent status scheduledAt targets.platform').sort({ scheduledAt: 1 }).limit(5).lean(),
+      this.posts.find({ ...match, status: PostStatus.SCHEDULED }).select('baseContent status scheduledAt targets.platform').sort({ scheduledAt: 1 }).limit(5).lean(),
       this.conversations.aggregate([{ $match: { workspaceId, socialAccountId: { $in: ids } } }, { $group: { _id: '$socialAccountId', unread: { $sum: '$unreadCount' }, conversations: { $sum: 1 } } }]),
       this.notifications.find(notificationMatch).select('title message type read createdAt link').sort({ createdAt: -1 }).limit(5).lean(),
       this.notifications.countDocuments({ ...notificationMatch, read: false }),
@@ -145,7 +145,7 @@ export class WorkspaceReportingService {
         result.engagements = readInsight(rows, ['total_interactions', 'page_post_engagements']);
         if (result.engagements === null && result.likes !== null && result.comments !== null && result.shares !== null) result.engagements = result.likes + result.comments + result.shares;
         result.fetchedAt = new Date().toISOString();
-        if (Object.values(empty).length && Object.keys(empty).some((k) => result[k] === null)) result.note = 'Some metrics are unavailable for this account or its granted permissions.';
+        if ((Object.keys(empty) as (keyof typeof empty)[]).some((k) => result[k] === null)) result.note = 'Some metrics are unavailable for this account or its granted permissions.';
       } catch { result.note = 'Platform metrics could not be refreshed. Check the account connection and try again.'; }
       return result;
     })();
