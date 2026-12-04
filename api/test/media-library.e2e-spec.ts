@@ -8,7 +8,7 @@ describe('media library persistence and deletion', () => {
   let f: NotificationFixture;
   let service: UploadsService;
   let media: ReturnType<NotificationFixture['connection']['model']>;
-  const storage = { delete: jest.fn() };
+  const storage = { delete: jest.fn(), upload: jest.fn() };
   beforeAll(async () => {
     f = await createNotificationFixture();
     media = f.connection.model(Media.name, MediaSchema);
@@ -17,6 +17,14 @@ describe('media library persistence and deletion', () => {
   beforeEach(async () => { await f.reset(); await media.deleteMany({}); storage.delete.mockReset().mockResolvedValue(true); });
   afterAll(async () => { await f?.close(); });
   const add = (mimeType = 'image/png', originalName = 'Campaign [final].png') => media.create({ workspaceId: f.workspaceId, userId: f.ownerId, provider: 'cloudinary', publicId: 'test-asset', url: 'https://example.invalid/asset', secureUrl: 'https://example.invalid/asset', fileName: originalName, originalName, mimeType, resourceType: 'image', size: 1024 });
+
+  it('makes composer uploads immediately available in the workspace gallery', async () => {
+    storage.upload.mockResolvedValue({ publicId: 'stored-photo', url: 'https://example.invalid/photo.png', secureUrl: 'https://example.invalid/photo.png', resourceType: 'image', bytes: 4 });
+    const uploaded = await service.uploadFile({ originalname: 'Composer photo.png', mimetype: 'image/png', size: 4, buffer: Buffer.from('test') } as Express.Multer.File, f.workspaceId.toString(), f.ownerId.toString());
+    const gallery = await service.findAll(f.workspaceId.toString(), f.ownerId.toString(), {});
+    expect(gallery.data[0]._id.toString()).toBe(uploaded._id.toString());
+    expect(gallery.data[0].originalName).toBe('Composer photo.png');
+  });
 
   it('escapes literal searches, classifies PDFs by MIME type and reports storage totals', async () => {
     await add(); await add('application/pdf', 'Report.pdf');

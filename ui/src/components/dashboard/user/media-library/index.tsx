@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import { useEffect, useRef, useState } from "react";
 import { Modal, Spin } from "antd";
@@ -152,4 +152,3 @@ function Library({ workspaceId }: { workspaceId: string }) {
 export default function MediaLibraryComponent() {
     return <WorkspaceContent>{(id) => <Library key={id} workspaceId={id} />}</WorkspaceContent>;
 }
-
