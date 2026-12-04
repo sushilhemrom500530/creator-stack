@@ -22,13 +22,22 @@ describe('NotificationsService', () => {
   it('deduplicates events atomically without resetting read or dismissed state', async () => {
     const existing = { _id: notificationId, read: true, dismissed: true };
     model.findOneAndUpdate.mockResolvedValue({ value: existing, lastErrorObject: { updatedExisting: true } });
-    const dto = { userId, title: 'New comment', message: 'Exact text', eventKey: 'fb:comment:1', platforms: ['facebook'] };
+    const accountId = new Types.ObjectId();
+    const dto = { userId, title: 'New comment', message: 'Exact text', eventKey: 'fb:comment:1', platforms: ['facebook'], accountIds: [accountId.toString()] };
     expect(await service.sendNotification(dto)).toBe(existing);
     const [filter, update, options] = model.findOneAndUpdate.mock.calls[0];
     expect(filter).toEqual({ userId: new Types.ObjectId(userId), eventKey: dto.eventKey });
     expect(Object.keys(update)).toEqual(['$setOnInsert']);
     expect(update.$setOnInsert).toMatchObject({ message: 'Exact text', platforms: ['facebook'], createdAt: expect.any(Date) });
+    expect(update.$setOnInsert.accountIds).toEqual([accountId]);
     expect(options).toMatchObject({ upsert: true, new: true, timestamps: false });
+  });
+
+  it('retains stable account identity when updating grouped alerts', async () => {
+    const accountId = new Types.ObjectId();
+    model.findOneAndUpdate.mockResolvedValue({ _id: notificationId });
+    await service.sendGroupedNotification({ userId, title: 'Message', message: 'Hello', groupKey: 'conversation', accountIds: [accountId.toString()], platforms: ['facebook'] });
+    expect(model.findOneAndUpdate.mock.calls[0][1].$set).toMatchObject({ accountIds: [accountId], platforms: ['facebook'] });
   });
 
   it('handles a simultaneous delivery losing the unique-index race', async () => {

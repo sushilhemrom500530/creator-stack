@@ -259,6 +259,7 @@ export class SocialAccountsService {
         message: `${account.accountName} needs to be reconnected. ${reason}`,
         type: 'warning', category: 'token_expiry', platforms: ['facebook'],
         accountName: account.accountName, eventType: 'reconnect_required',
+        accountIds: [account._id.toString()],
         eventKey: `facebook-connection:${account._id}:${tokenVersion}`,
         link: '/user/connected-accounts',
       });

@@ -1,7 +1,25 @@
-import { readInsight, WorkspaceReportingService } from './workspace-reporting.service';
+import { readInsight, scopeReportPost, WorkspaceReportingService } from './workspace-reporting.service';
+import { PostTarget } from '../posts/schemas/post.schema';
 import { Types } from 'mongoose';
 
 describe('workspace reporting', () => {
+  it.each([
+    ['published', 'published'], ['failed', 'failed'], ['processing', 'publishing'],
+    ['awaiting_share', 'awaiting_share'], ['cancelled', 'archived'], ['pending', 'publishing'],
+  ])('derives %s target status without inheriting another account outcome', (targetStatus, expected) => {
+    const accountId = new Types.ObjectId();
+    const post = { baseContent: 'Shared', status: 'partially_published', publishedAt: new Date(),
+      targets: [{ accountId, platform: 'facebook', status: targetStatus, platformContent: 'Scoped' },
+        { accountId: new Types.ObjectId(), platform: 'instagram', status: 'published', publishedAt: new Date() }] as PostTarget[] };
+    const scoped = scopeReportPost(post, accountId.toString());
+    expect(scoped).toMatchObject({ baseContent: 'Scoped', status: expected, publishedAt: null });
+    expect(scoped.targets).toHaveLength(1);
+    expect(scopeReportPost(post)).toBe(post);
+    expect(post.targets).toHaveLength(2);
+    post.targets[0].platformContent = '';
+    expect(scopeReportPost(post, accountId.toString()).baseContent).toBe('Shared');
+  });
+
   it('distinguishes unavailable metrics from a genuine zero', () => {
     expect(readInsight([], ['likes'])).toBeNull();
     expect(readInsight([{ name: 'likes', values: [] }], ['likes'])).toBeNull();

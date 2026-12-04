@@ -82,7 +82,7 @@ describe('PublishingService (Facebook publishing)', () => {
       externalPostUrl: 'https://www.facebook.com/PAGE_1/posts/99',
     });
     expect(notificationsService.sendNotification).toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'success', category: 'publishing', link: `/user/posts/view/${postId}` }),
+        expect.objectContaining({ type: 'success', category: 'publishing', link: `/user/posts/view/${postId}`, accountIds: [accountId.toString()] }),
     );
   });
 
@@ -194,6 +194,7 @@ describe('PublishingService (Facebook publishing)', () => {
       expect(saved.status).toBe(PostStatus.PUBLISHED);
       expect(notificationsService.sendNotification).toHaveBeenCalledWith(expect.objectContaining({
         eventType: 'share_confirmed', eventKey: `share-confirmed:${postId}:${accountId}`,
+          accountIds: [accountId.toString()],
       }));
     });
 

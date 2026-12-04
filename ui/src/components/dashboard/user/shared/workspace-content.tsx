@@ -27,7 +27,7 @@ export default function WorkspaceContent({ children }: { children: (id: string) 
         window.addEventListener("active-workspace-changed", resolve);
         return () => { revision++; window.removeEventListener("storage", storageChanged); window.removeEventListener("active-workspace-changed", resolve); };
     }, [retry]);
-    if (error) return <div role="alert" className="card p-5">{error} <button className="underline" onClick={() => setRetry(retry + 1)}>Retry</button></div>;
+    if (error) return <div role="alert" className="card p-5">{error} <button className="btn underline" onClick={() => setRetry(retry + 1)}>Retry</button></div>;
     if (workspace === null) return <div role="status" className="py-12 text-center"><Spin /> <span className="sr-only">Loading workspace</span></div>;
     if (!workspace) return <div className="card p-5">Choose a workspace to see its posts.</div>;
     return children(workspace);

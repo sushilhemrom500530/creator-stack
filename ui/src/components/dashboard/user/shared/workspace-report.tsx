@@ -7,6 +7,7 @@ import { BarChart3, Bell, CalendarDays, CheckCircle2, Download, Heart, Layers, M
 import { FaFacebook, FaInstagram, FaLinkedin, FaPinterest, FaThreads, FaTiktok, FaXTwitter, FaYoutube } from "react-icons/fa6";
 import { analyticsApi } from "@/lib/api";
 import type { AccountMetrics, ReportingPost, WorkspaceReport } from "@/types/reporting";
+import { Select } from "@/components/reuseable/form-controls";
 import WorkspaceContent from "./workspace-content";
 import { platformName } from "../calender/calendar-utils";
 
@@ -35,7 +36,7 @@ function PostList({ posts, empty }: { posts: ReportingPost[]; empty: string }) {
             <div className={`mt-2 flex flex-wrap items-center gap-2 text-xs ${muted}`}>
                 <span className="rounded-md bg-primary/10 px-2 py-1 capitalize text-primary">{post.status.replaceAll("_", " ")}</span>
                 <span>{[...new Set(post.targets.map((t) => platformName(t.platform)))].join(", ")}</span>
-                {(post.scheduledAt || post.publishedAt || post.createdAt) && <time>{new Date(post.scheduledAt || post.publishedAt || post.createdAt!).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</time>}
+                {(post.publishedAt || post.scheduledAt || post.createdAt) && <time>{new Date(post.publishedAt || post.scheduledAt || post.createdAt!).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</time>}
             </div>
         </Link>
     </li>)}</ul>;
@@ -54,6 +55,7 @@ function ReportBody({ workspaceId, analytics = false }: { workspaceId: string; a
     const accounts = state?.report.accounts || [];
     const selected = (report?.accounts || []).filter((a) => !accountId || a.id === accountId);
     const metricIds = selected.map((a) => a.id).join(",");
+    const reportVersion = report?.generatedAt;
 
     useEffect(() => {
         const controller = new AbortController();
@@ -78,7 +80,7 @@ function ReportBody({ workspaceId, analytics = false }: { workspaceId: string; a
     useEffect(() => {
         const controller = new AbortController();
         const ids = metricIds.split(",").filter(Boolean);
-        setMetrics({ key, values: {} });
+        setMetrics((current) => current.key === key ? current : { key, values: {} });
         async function worker() {
             while (ids.length && !controller.signal.aborted) {
                 const id = ids.shift()!;
@@ -89,7 +91,7 @@ function ReportBody({ workspaceId, analytics = false }: { workspaceId: string; a
         }
         void Promise.all([worker(), worker(), worker()]);
         return () => controller.abort();
-    }, [workspaceId, timeframe, key, metricIds, revision]);
+    }, [workspaceId, timeframe, key, metricIds, revision, reportVersion]);
 
     const values = metrics.key === key ? metrics.values : {};
     const sum = (field: "published" | "scheduled" | "drafts" | "failed" | "unreadMessages") => selected.reduce((total, a) => total + a[field], 0);
@@ -127,10 +129,10 @@ function ReportBody({ workspaceId, analytics = false }: { workspaceId: string; a
                 <button aria-pressed={!accountId} onClick={() => setAccountId("")} className={`${reportControl} shrink-0 ${!accountId ? "!border-primary !bg-primary/10 text-primary" : ""}`}><Layers size={17} /> All accounts</button>
                 {accounts.map((a) => <button key={a.id} aria-pressed={accountId === a.id} onClick={() => setAccountId(a.id)} className={`${reportControl} shrink-0 ${accountId === a.id ? "!border-primary !bg-primary/10 text-primary" : ""}`}><PlatformIcon platform={a.platform} /><span>{a.name}<span className={`ml-2 text-xs ${muted}`}>{platformName(a.platform)}</span></span></button>)}
             </div>
-            <select aria-label="Reporting period" value={timeframe} onChange={(e) => setTimeframe(e.target.value)} className={reportControl}>{[7, 30, 90].map((n) => <option key={n} value={`${n}d`}>Last {n} days</option>)}</select>
+            <Select aria-label="Reporting period" value={timeframe} onChange={(e) => setTimeframe(e.target.value)} className={reportControl}>{[7, 30, 90].map((n) => <option key={n} value={`${n}d`}>Last {n} days</option>)}</Select>
             {analytics && <button className={reportControl} onClick={exportReport} disabled={!report || !selected.length || selected.some((a) => values[a.id] === undefined)}><Download size={16} /> Export CSV</button>}
         </div>
-        {error?.key === key && <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">{error.message} {report && "Showing the last successful report."} <button className="underline" onClick={() => setRevision((r) => r + 1)}>Retry</button></div>}
+        {error?.key === key && <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">{error.message} {report && "Showing the last successful report."} <button className="btn underline" onClick={() => setRevision((r) => r + 1)}>Retry</button></div>}
         {!report && error?.key !== key && <div role="status" className="card py-20 text-center"><Spin /><p className={`mt-3 text-sm ${muted}`}>Loading your workspace…</p></div>}
         {report && !accounts.length && <div className="card space-y-3 p-12 text-center"><Users className="mx-auto text-primary" size={36} /><h2 className="text-xl font-semibold">Connect your first account</h2><p className={muted}>Your audience and publishing activity will appear here.</p><Link href="/user/connected-accounts" className={`${reportControl} mt-3 text-primary`}>Connect accounts</Link></div>}
         {report && !!accounts.length && <>
@@ -143,7 +145,7 @@ function ReportBody({ workspaceId, analytics = false }: { workspaceId: string; a
             {!analytics && <div className="grid gap-4 lg:grid-cols-3">
                 <section className="card p-5 dark:bg-[#1A1D21]"><h2 className="font-semibold">Audience engagement</h2><dl className="mt-4 grid grid-cols-3 gap-3 text-sm">{[{ label: "Content views", value: views.total }, { label: "Post likes", value: likes.total }, { label: "Page likes", value: pageLikes.total }].map(({ label, value }) => <div key={label}><dt className={muted}>{label}</dt><dd className="mt-2 text-xl font-semibold">{number(value)}</dd></div>)}</dl><p className={`mt-4 text-xs ${muted}`}>Available platform metrics. Page likes are lifetime totals.</p></section>
                 <Link href="/user/inbox" className="card p-5 dark:bg-[#1A1D21]"><MessageSquare size={20} className="text-primary" /><h2 className="mt-3 font-semibold">Keep the conversation going</h2><p className={`mt-2 text-sm ${muted}`}>{sum("unreadMessages")} unread messages across {selected.reduce((n, a) => n + a.conversations, 0)} synced conversations.</p><span className="mt-3 inline-block text-sm font-semibold text-primary">Open inbox</span></Link>
-                <Link href="/user/notifications" className="card p-5 dark:bg-[#1A1D21]"><Bell size={20} className="text-primary" /><h2 className="mt-3 font-semibold">Activity & alerts</h2><p className={`mt-2 text-sm ${muted}`}>{report.unreadNotifications} unread workspace alerts. {sum("failed")} account publications need attention.</p><span className="mt-3 inline-block text-sm font-semibold text-primary">View notifications</span></Link>
+                <Link href="/user/notifications" className="card p-5 dark:bg-[#1A1D21]"><Bell size={20} className="text-primary" /><h2 className="mt-3 font-semibold">Activity & alerts</h2><p className={`mt-2 text-sm ${muted}`}>{report.unreadNotifications} unread {accountId ? "account" : "workspace"} alerts. {sum("failed")} account publications need attention.</p><span className="mt-3 inline-block text-sm font-semibold text-primary">View notifications</span></Link>
             </div>}
             {analytics && <section className="card overflow-hidden dark:bg-[#1A1D21]"><div className="p-6"><h2 className="text-lg font-semibold">Engagement breakdown</h2><p className={`mt-1 text-sm ${muted}`}>Reported interactions for your selected period. Page likes are lifetime totals.</p></div><div className="overflow-x-auto"><table className="w-full min-w-[640px] text-left text-sm"><thead className={`bg-slate-50 dark:bg-zinc-800 ${muted}`}><tr>{["Account", "Post likes", "Comments / replies", "Shares / reposts", "Page likes"].map((h) => <th key={h} className="px-6 py-3 font-medium">{h}</th>)}</tr></thead><tbody>{selected.map((a) => <tr key={a.id} className="border-t border-slate-100 dark:border-zinc-800"><th className="px-6 py-4 font-medium">{a.name}</th>{(["likes", "comments", "shares", "pageLikes"] as const).map((field) => <td key={field} className="px-6 py-4 tabular-nums">{number(values[a.id]?.[field])}</td>)}</tr>)}</tbody></table></div></section>}
             <div className="grid gap-6 lg:grid-cols-3">

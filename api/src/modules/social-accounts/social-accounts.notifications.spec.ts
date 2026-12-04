@@ -13,6 +13,7 @@ describe('Facebook connection notifications', () => {
     expect(model.findOneAndUpdate).toHaveBeenCalledWith(expect.objectContaining({ isDeleted: false }), { $set: { status: SocialAccountStatus.NEEDS_REAUTH, lastError: 'Permission revoked' } }, { new: true });
     expect(notifications.sendNotification.mock.calls[0][0]).toMatchObject({ platforms: ['facebook'], category: 'token_expiry', accountName: 'My Page', link: '/user/connected-accounts' });
     expect(notifications.sendNotification.mock.calls[0][0].eventKey).toBe(notifications.sendNotification.mock.calls[1][0].eventKey);
+    expect(notifications.sendNotification.mock.calls[0][0].accountIds).toEqual([account._id.toString()]);
     account.notifyErrors = false;
     await service.markNeedsReauth(account._id.toString(), 'Token rejected');
     expect(notifications.sendNotification).toHaveBeenCalledTimes(2);

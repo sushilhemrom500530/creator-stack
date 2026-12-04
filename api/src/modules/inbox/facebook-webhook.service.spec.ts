@@ -121,6 +121,7 @@ describe('FacebookWebhookService', () => {
       expect(notificationsService.sendNotification).toHaveBeenCalledWith(
         expect.objectContaining({
           category: 'engagement',
+            accountIds: [account._id.toString()],
           message: 'Love it!',
           link: '/user/posts/view/POST_DB_ID',
           platforms: ['facebook'],

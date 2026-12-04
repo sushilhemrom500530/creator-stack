@@ -186,6 +186,7 @@ describe('InboxService (Facebook Messenger)', () => {
       expect(messageModel.create).not.toHaveBeenCalled();
       expect(notificationsService.sendNotification).toHaveBeenCalledWith(expect.objectContaining({
         eventKey: `messenger:${accountId}:retry-mid`, message: `My Page: ${text}`, platforms: ['facebook'],
+        accountIds: [accountId.toString()],
       }));
     });
 

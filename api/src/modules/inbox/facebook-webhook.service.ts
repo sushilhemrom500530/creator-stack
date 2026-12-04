@@ -144,6 +144,7 @@ export class FacebookWebhookService {
       workspaceId: account.workspaceId.toString(),
       platforms: ['facebook'],
       accountName: account.accountName,
+      accountIds: [account._id.toString()],
       occurredAt: date && Number.isFinite(date.getTime()) ? date : undefined,
       eventKey: `facebook:${createHash('sha256').update(JSON.stringify(identity)).digest('hex')}`,
     };

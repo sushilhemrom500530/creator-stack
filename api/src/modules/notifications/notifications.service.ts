@@ -36,6 +36,7 @@ export class NotificationsService {
       read: false,
       emailSent: false,
       platforms: dto.platforms || [],
+      accountIds: (dto.accountIds || []).map((id) => new Types.ObjectId(id)),
       accountName: dto.accountName,
       eventType: dto.eventType,
       eventKey: dto.eventKey,
@@ -95,6 +96,9 @@ export class NotificationsService {
           type: dto.type || 'info',
           category: dto.category || 'system',
           link: dto.link,
+          ...(dto.accountIds ? { accountIds: dto.accountIds.map((id) => new Types.ObjectId(id)) } : {}),
+          ...(dto.platforms ? { platforms: dto.platforms } : {}),
+          ...(dto.accountName ? { accountName: dto.accountName } : {}),
         },
         $inc: { groupCount: 1 },
       },
@@ -117,6 +121,9 @@ export class NotificationsService {
       emailSent: false,
       groupKey: dto.groupKey,
       groupCount: 1,
+      accountIds: (dto.accountIds || []).map((id) => new Types.ObjectId(id)),
+      platforms: dto.platforms || [],
+      accountName: dto.accountName,
     });
     return notification.save();
   }

@@ -120,6 +120,7 @@ export class PublishingService {
           category: 'publishing',
           platforms: ['facebook'],
           eventType: 'share_required',
+          accountIds: awaiting.flatMap((t) => t.accountId ? [t.accountId._id.toString()] : []),
           // Opens the Posts page with this post's Share dialog already open.
           link: `/user/posts?share=${post._id}`,
         });
@@ -135,6 +136,7 @@ export class PublishingService {
           category: 'publishing',
           platforms: Array.from(new Set(post.targets.map((t) => t.platform))),
           eventType: 'published',
+          accountIds: post.targets.flatMap((t) => t.accountId ? [t.accountId._id.toString()] : []),
           link,
         });
       } else if (post.status === PostStatus.PARTIALLY_PUBLISHED || post.status === PostStatus.FAILED) {
@@ -149,6 +151,7 @@ export class PublishingService {
           category: 'publishing',
           platforms: Array.from(new Set(failed.map((t) => t.platform))),
           eventType: 'publish_failed',
+          accountIds: failed.flatMap((t) => t.accountId ? [t.accountId._id.toString()] : []),
           link,
         });
       }
@@ -345,6 +348,7 @@ export class PublishingService {
         message: 'You confirmed that you shared this post on Facebook. Activity on personal profiles cannot be synced through the Facebook Page API.',
         type: 'success', category: 'publishing', platforms: ['facebook'],
         eventType: 'share_confirmed', eventKey: `share-confirmed:${postId}:${accountId}`,
+        accountIds: [accountId],
         link: `/user/posts/view/${postId}`,
       });
     } catch (error: any) {

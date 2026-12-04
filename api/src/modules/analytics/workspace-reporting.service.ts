@@ -3,7 +3,7 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { Workspace, WorkspaceDocument } from '../workspaces/schemas/workspace.schema';
 import { SocialAccount, SocialAccountDocument } from '../social-accounts/schemas/social-account.schema';
-import { Post, PostDocument, PostStatus } from '../posts/schemas/post.schema';
+import { Post, PostDocument, PostStatus, PostTarget } from '../posts/schemas/post.schema';
 import { Conversation, ConversationDocument } from '../inbox/schemas/conversation.schema';
 import { Notification, NotificationDocument } from '../notifications/schemas/notification.schema';
 import { SocialProviderFactory } from '../../providers/social/social-provider.factory';
@@ -24,6 +24,27 @@ export function readInsight(rows: unknown, names: string[]): number | null {
     }
   }
   return null;
+}
+
+/** Keep the list envelope, but derive account-specific fields only from its targets. */
+export function scopeReportPost<T extends { status: string; baseContent: string; publishedAt?: Date | null; scheduledAt?: Date | null; targets: PostTarget[] }>(post: T, accountId?: string): T {
+  if (!accountId) return post;
+  const targets = post.targets.filter((target) => target.accountId.toString() === accountId);
+  const states = targets.map((target) => target.status as string);
+  let status = post.status;
+  if (post.status !== PostStatus.ARCHIVED) {
+    if (states.every((state) => state === 'published')) status = PostStatus.PUBLISHED;
+    else if (states.includes('processing')) status = PostStatus.PUBLISHING;
+    else if (states.includes('awaiting_share')) status = PostStatus.AWAITING_SHARE;
+    else if (states.includes('published')) status = PostStatus.PARTIALLY_PUBLISHED;
+    else if (states.every((state) => state === 'failed')) status = PostStatus.FAILED;
+    else if (states.every((state) => state === 'cancelled')) status = PostStatus.ARCHIVED;
+    else if (states.includes('pending') && ![PostStatus.DRAFT, PostStatus.SCHEDULED].includes(post.status as PostStatus)) status = PostStatus.PUBLISHING;
+  }
+  const dates = targets.filter((target) => target.status === 'published' && target.publishedAt).map((target) => target.publishedAt!.getTime());
+  return { ...post, targets, status, baseContent: targets[0]?.platformContent || post.baseContent,
+    publishedAt: dates.length ? new Date(Math.max(...dates)) : null,
+    scheduledAt: status === PostStatus.SCHEDULED ? post.scheduledAt : null };
 }
 
 @Injectable()
@@ -63,8 +84,7 @@ export class WorkspaceReportingService {
     const ids = selected.map((a) => a._id);
     const match = { workspaceId, isDeleted: false, 'targets.accountId': { $in: ids } };
     const notificationMatch = { workspaceId, userId: new Types.ObjectId(userId), dismissed: { $ne: true },
-      platforms: { $in: selected.map((a) => a.platform) },
-      ...(query.accountId ? { accountName: selected[0].accountName } : {}) };
+      ...(query.accountId ? { accountIds: new Types.ObjectId(query.accountId) } : {}) };
     const [counts, timeline, recent, upcoming, unread, activity, unreadNotifications] = await Promise.all([
       this.posts.aggregate([
         { $match: match }, { $unwind: '$targets' }, { $match: { 'targets.accountId': { $in: ids } } },
@@ -81,8 +101,10 @@ export class WorkspaceReportingService {
         { $group: { _id: { $dateToString: { format: '%Y-%m-%d', date: '$targets.publishedAt', timezone: 'UTC' } }, published: { $sum: 1 } } },
         { $sort: { _id: 1 } },
       ]),
-      this.posts.find(match).select('baseContent status scheduledAt publishedAt createdAt targets.platform').sort({ createdAt: -1 }).limit(5).lean(),
-      this.posts.find({ ...match, status: PostStatus.SCHEDULED }).select('baseContent status scheduledAt targets.platform').sort({ scheduledAt: 1 }).limit(5).lean(),
+      this.posts.find(match).select('baseContent status scheduledAt publishedAt createdAt targets.accountId targets.platform targets.platformContent targets.status targets.publishedAt').sort({ createdAt: -1 }).limit(5).lean(),
+      this.posts.find({ ...match, status: PostStatus.SCHEDULED,
+        ...(query.accountId ? { targets: { $elemMatch: { accountId: new Types.ObjectId(query.accountId), status: 'pending' } } } : {}),
+      }).select('baseContent status scheduledAt publishedAt targets.accountId targets.platform targets.platformContent targets.status targets.publishedAt').sort({ scheduledAt: 1 }).limit(5).lean(),
       this.conversations.aggregate([{ $match: { workspaceId, socialAccountId: { $in: ids } } }, { $group: { _id: '$socialAccountId', unread: { $sum: '$unreadCount' }, conversations: { $sum: 1 } } }]),
       this.notifications.find(notificationMatch).select('title message type read createdAt link').sort({ createdAt: -1 }).limit(5).lean(),
       this.notifications.countDocuments({ ...notificationMatch, read: false }),
@@ -101,7 +123,8 @@ export class WorkspaceReportingService {
         const date = new Date(start); date.setUTCDate(date.getUTCDate() + index);
         const key = date.toISOString().slice(0, 10);
         return { date: key, published: timeline.find((row) => row._id === key)?.published ?? 0 };
-      }), recent, upcoming, activity, unreadNotifications,
+      }), recent: recent.map((post) => scopeReportPost(post, query.accountId)),
+      upcoming: upcoming.map((post) => scopeReportPost(post, query.accountId)), activity, unreadNotifications,
     };
   }
 

@@ -50,6 +50,9 @@ export class Notification {
   @Prop({ type: [String], default: [] })
   platforms: string[];
 
+  @Prop({ type: [{ type: Types.ObjectId, ref: 'SocialAccount' }], default: [] })
+  accountIds: Types.ObjectId[];
+
   @Prop()
   accountName?: string;
 

@@ -4,6 +4,7 @@ import { IsBoolean, IsEnum, IsNotEmpty, IsOptional, IsString } from 'class-valid
 export class CreateNotificationDto {
   // Internal event metadata; intentionally not accepted by public DTO validation.
   platforms?: string[];
+  accountIds?: string[];
   accountName?: string;
   eventType?: string;
   eventKey?: string;

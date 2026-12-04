@@ -295,6 +295,7 @@ export class InboxService {
       groupKey: `messenger:${conversation._id}`,
       platforms: [account.platform],
       accountName: account.accountName,
+      accountIds: [account._id.toString()],
       eventType: 'message',
       eventKey: messageId ? `messenger:${account._id}:${messageId}` : undefined,
       occurredAt,
