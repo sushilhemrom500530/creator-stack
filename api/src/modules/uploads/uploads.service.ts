@@ -4,6 +4,8 @@ import {
   BadRequestException,
   NotFoundException,
   ForbiddenException,
+  ServiceUnavailableException,
+  ConflictException,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
@@ -11,6 +13,7 @@ import { Media, MediaDocument } from './schemas/media.schema';
 import { CloudinaryStorageProvider } from './storage/cloudinary.storage';
 import { S3StorageProvider } from './storage/s3.storage';
 import { Workspace, WorkspaceDocument } from '../workspaces/schemas/workspace.schema';
+import { Post, PostDocument, PostStatus } from '../posts/schemas/post.schema';
 
 export interface FileValidationOptions {
   allowedMimeTypes?: string[];
@@ -58,6 +61,7 @@ export class UploadsService {
     @InjectModel(Workspace.name) private readonly workspaceModel: Model<WorkspaceDocument>,
     private readonly cloudinaryStorage: CloudinaryStorageProvider,
     private readonly s3Storage: S3StorageProvider,
+    @InjectModel(Post.name) private readonly posts: Model<PostDocument>,
   ) {}
 
   private async verifyWorkspaceAccess(workspaceId: string, userId: string): Promise<WorkspaceDocument> {
@@ -177,15 +181,15 @@ export class UploadsService {
     };
 
     if (filter.resourceType && filter.resourceType !== 'all') {
-      query.resourceType = filter.resourceType;
+      query.mimeType = filter.resourceType === 'raw' ? { $not: /^(image|video)\// } : { $regex: `^${filter.resourceType}/` };
     }
 
     if (filter.search) {
-      query.originalName = { $regex: filter.search, $options: 'i' };
+      query.originalName = { $regex: filter.search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' };
     }
 
-    const page = filter.page || 1;
-    const limit = filter.limit || 30;
+    const page = Math.max(1, Math.floor(filter.page || 1));
+    const limit = Math.min(100, Math.max(1, Math.floor(filter.limit || 24)));
     const skip = (page - 1) * limit;
 
     const [items, total] = await Promise.all([
@@ -214,21 +218,30 @@ export class UploadsService {
    * Deletes media asset from storage provider and soft deletes from database.
    */
   async deleteMedia(id: string, userId: string): Promise<{ message: string }> {
+    if (!Types.ObjectId.isValid(id)) throw new BadRequestException('Invalid media ID.');
     const media = await this.mediaModel.findOne({ _id: new Types.ObjectId(id), isDeleted: false });
     if (!media) throw new NotFoundException('Media item not found.');
 
     await this.verifyWorkspaceAccess(media.workspaceId.toString(), userId);
 
+    const inUse = await this.posts.exists({ workspaceId: media.workspaceId, isDeleted: false,
+      status: { $in: [PostStatus.DRAFT, PostStatus.SCHEDULED, PostStatus.PUBLISHING, PostStatus.PARTIALLY_PUBLISHED, PostStatus.AWAITING_SHARE, PostStatus.FAILED] },
+      $or: [{ mediaUrls: { $in: [media.url, media.secureUrl] } }, { 'targets.mediaOverrides': { $in: [media.url, media.secureUrl] } }],
+    });
+    if (inUse) throw new ConflictException('This file is attached to an unfinished post. Remove it from the post or archive the post before deleting the file.');
+
     // Delete from storage provider
+    let deleted = false;
     try {
       if (media.provider === 'cloudinary') {
-        await this.cloudinaryStorage.delete(media.publicId, media.resourceType);
+        deleted = await this.cloudinaryStorage.delete(media.publicId, media.resourceType);
       } else if (media.provider === 's3') {
-        await this.s3Storage.delete(media.publicId);
+        deleted = await this.s3Storage.delete(media.publicId);
       }
     } catch (err: any) {
       this.logger.warn(`Storage delete error for [${media.publicId}]: ${err.message}`);
     }
+    if (!deleted) throw new ServiceUnavailableException('The storage provider could not delete this file. It remains in your library; please try again.');
 
     media.isDeleted = true;
     media.deletedAt = new Date();
@@ -236,5 +249,18 @@ export class UploadsService {
 
     this.logger.log(`Deleted media record [${id}]`);
     return { message: 'Media deleted successfully.' };
+  }
+
+  async summary(workspaceId: string, userId: string) {
+    await this.verifyWorkspaceAccess(workspaceId, userId);
+    const rows = await this.mediaModel.aggregate([
+      { $match: { workspaceId: new Types.ObjectId(workspaceId), isDeleted: false } },
+      { $group: { _id: null, total: { $sum: 1 }, bytes: { $sum: '$size' },
+        images: { $sum: { $cond: [{ $regexMatch: { input: '$mimeType', regex: '^image/' } }, 1, 0] } },
+        videos: { $sum: { $cond: [{ $regexMatch: { input: '$mimeType', regex: '^video/' } }, 1, 0] } },
+      } },
+    ]);
+    const row = rows[0] || { total: 0, bytes: 0, images: 0, videos: 0 };
+    return { total: row.total, bytes: row.bytes, images: row.images, videos: row.videos, documents: row.total - row.images - row.videos };
   }
 }

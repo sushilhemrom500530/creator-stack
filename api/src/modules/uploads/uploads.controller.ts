@@ -18,6 +18,7 @@ import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiConsumes, ApiQuer
 import { UploadsService, UPLOAD_LIMITS } from './uploads.service';
 import { CurrentUser } from '../../common/decorators';
 import { JwtAuthGuard } from '../auth/guards';
+import { GalleryQueryDto } from './gallery-query.dto';
 
 @ApiTags('Media & Uploads')
 @ApiBearerAuth()
@@ -135,13 +136,14 @@ export class UploadsController {
   @ApiQuery({ name: 'limit', required: false, type: Number })
   getGallery(
     @CurrentUser('userId') userId: string,
-    @Query('workspaceId') workspaceId: string,
-    @Query('resourceType') resourceType?: string,
-    @Query('search') search?: string,
-    @Query('page') page?: number,
-    @Query('limit') limit?: number,
+    @Query() query: GalleryQueryDto,
   ) {
-    return this.uploadsService.findAll(workspaceId, userId, { resourceType, search, page: page ? Number(page) : 1, limit: limit ? Number(limit) : 30 });
+    return this.uploadsService.findAll(query.workspaceId, userId, query);
+  }
+
+  @Get('summary')
+  summary(@CurrentUser('userId') userId: string, @Query() query: GalleryQueryDto) {
+    return this.uploadsService.summary(query.workspaceId, userId);
   }
 
   /**

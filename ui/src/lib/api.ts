@@ -232,6 +232,7 @@ export interface UploadedMedia {
   width?: number;
   height?: number;
   duration?: number;
+  createdAt?: string;
 }
 
 export interface UploadOptions {
@@ -325,8 +326,11 @@ export const uploadsApi = {
     return data?.data || data;
   },
 
-  getGallery: (params: { workspaceId: string; resourceType?: string; search?: string; page?: number; limit?: number }) =>
-    api.get<{ data: any[]; meta: { total: number; page: number; limit: number; totalPages: number } }>('/uploads/gallery', params),
+  getGallery: (params: { workspaceId: string; resourceType?: string; search?: string; page?: number; limit?: number }, signal?: AbortSignal) =>
+    request<{ data: UploadedMedia[]; meta: { total: number; page: number; limit: number; totalPages: number } }>('/uploads/gallery', { params, signal, includeEnvelope: true }),
+
+  getSummary: (workspaceId: string, signal?: AbortSignal) =>
+    request<{ total: number; bytes: number; images: number; videos: number; documents: number }>('/uploads/summary', { params: { workspaceId }, signal }),
 
   deleteMedia: (id: string) =>
     api.delete<any>(`/uploads/${id}`),
