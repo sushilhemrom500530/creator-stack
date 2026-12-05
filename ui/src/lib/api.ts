@@ -172,7 +172,7 @@ export interface CalendarEntry {
 }
 
 export const postsApi = {
-  getCalendar: (params: { workspaceId: string; start: string; end: string; after?: string }, signal?: AbortSignal) =>
+  getCalendar: (params: { workspaceId: string; start: string; end: string; after?: string; accountId?: string; platform?: string }, signal?: AbortSignal) =>
     request<{ entries: CalendarEntry[]; nextCursor: string | null }>('/posts/calendar', { params, signal }),
   createPost: (createDto: any) =>
     api.post<any>('/posts', createDto),
@@ -326,11 +326,11 @@ export const uploadsApi = {
     return data?.data || data;
   },
 
-  getGallery: (params: { workspaceId: string; resourceType?: string; search?: string; page?: number; limit?: number }, signal?: AbortSignal) =>
+  getGallery: (params: { workspaceId: string; accountId?: string; resourceType?: string; search?: string; page?: number; limit?: number }, signal?: AbortSignal) =>
     request<{ data: UploadedMedia[]; meta: { total: number; page: number; limit: number; totalPages: number } }>('/uploads/gallery', { params, signal, includeEnvelope: true }),
 
-  getSummary: (workspaceId: string, signal?: AbortSignal) =>
-    request<{ total: number; bytes: number; images: number; videos: number; documents: number }>('/uploads/summary', { params: { workspaceId }, signal }),
+  getSummary: (workspaceId: string, signal?: AbortSignal, accountId?: string) =>
+    request<{ total: number; bytes: number; images: number; videos: number; documents: number }>('/uploads/summary', { params: { workspaceId, accountId }, signal }),
 
   deleteMedia: (id: string) =>
     api.delete<any>(`/uploads/${id}`),

@@ -1,5 +1,9 @@
 import { Types } from 'mongoose';
 import { PostsService } from './posts.service';
+import { CalendarQueryDto } from './dto';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
+import { SocialPlatform } from '../social-accounts/schemas/social-account.schema';
 
 describe('workspace post calendar', () => {
   const user = new Types.ObjectId();
@@ -7,12 +11,34 @@ describe('workspace post calendar', () => {
   const query = { workspaceId: workspace.toString(), start: '2026-11-01T18:00:00Z', end: '2026-12-06T18:00:00Z' };
   const model = { aggregate: jest.fn(), populate: jest.fn() };
   const workspaces = { findOne: jest.fn() };
-  const service = new PostsService(model as never, workspaces as never, {} as never, {} as never);
+  const accounts = { exists: jest.fn() };
+  const service = new PostsService(model as never, workspaces as never, accounts as never, {} as never);
 
   beforeEach(() => {
     jest.resetAllMocks();
     workspaces.findOne.mockResolvedValue({ _id: workspace });
     model.aggregate.mockResolvedValue([]);
+    accounts.exists.mockResolvedValue({ _id: new Types.ObjectId() });
+  });
+
+  it('rejects missing, foreign or deleted accounts before querying posts', async () => {
+    const accountId = new Types.ObjectId();
+    accounts.exists.mockResolvedValue(null);
+    await expect(service.calendar(user.toString(), { ...query, accountId: accountId.toString() })).rejects.toThrow(/account not found/i);
+    expect(accounts.exists).toHaveBeenCalledWith({ _id: accountId, workspaceId: workspace, isDeleted: false });
+    expect(model.aggregate).not.toHaveBeenCalled();
+  });
+
+  it('requires account and platform on the same target before pagination', async () => {
+    const accountId = new Types.ObjectId();
+    await service.calendar(user.toString(), { ...query, accountId: accountId.toString(), platform: SocialPlatform.FACEBOOK });
+    const pipeline = model.aggregate.mock.calls[0][0];
+    expect(pipeline[0].$match.targets).toEqual({ $elemMatch: { accountId, platform: 'facebook' } });
+    expect(pipeline.findIndex((stage) => stage.$set?.targets)).toBeLessThan(pipeline.findIndex((stage) => stage.$limit));
+  });
+
+  it.each([{ accountId: 'bad' }, { accountId: ['123'] }, { platform: 'bad' }, { after: 'bad' }])('validates calendar query %j', async (extra) => {
+    expect(await validate(plainToInstance(CalendarQueryDto, { ...query, ...extra }))).not.toHaveLength(0);
   });
 
   it('checks workspace membership before fetching calendar content', async () => {

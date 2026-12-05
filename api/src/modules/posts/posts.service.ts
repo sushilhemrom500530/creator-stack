@@ -78,6 +78,9 @@ export class PostsService {
   }
 
   async calendar(userId: string, dto: CalendarQueryDto) {
+    assertObjectId(dto.workspaceId, 'workspace');
+    if (dto.after) assertObjectId(dto.after, 'calendar cursor');
+    if (dto.accountId) assertObjectId(dto.accountId, 'account');
     const start = new Date(dto.start);
     const end = new Date(dto.end);
     const duration = end.getTime() - start.getTime();
@@ -86,6 +89,18 @@ export class PostsService {
       throw new BadRequestException('Choose a calendar range of up to six weeks.');
     }
     await this.verifyWorkspaceAccess(dto.workspaceId, userId);
+    if (dto.accountId && !await this.socialAccountModel.exists({
+      _id: new Types.ObjectId(dto.accountId),
+      workspaceId: new Types.ObjectId(dto.workspaceId),
+      isDeleted: false,
+    })) {
+      throw new NotFoundException('Connected account not found.');
+    }
+    const scoped = Boolean(dto.accountId || dto.platform);
+    const targetMatch = {
+      ...(dto.accountId ? { accountId: new Types.ObjectId(dto.accountId) } : {}),
+      ...(dto.platform ? { platform: dto.platform } : {}),
+    };
     const range = { $gte: start, $lt: end };
     const pageSize = 100;
     const entries = await this.postModel.aggregate([
@@ -93,8 +108,34 @@ export class PostsService {
         workspaceId: new Types.ObjectId(dto.workspaceId),
         isDeleted: false,
         ...(dto.after ? { _id: { $gt: new Types.ObjectId(dto.after) } } : {}),
-        $or: [{ scheduledAt: range }, { publishedAt: range }, { createdAt: range }],
+        ...(scoped ? { targets: { $elemMatch: targetMatch } } : {}),
+        $or: [{ scheduledAt: range }, { publishedAt: range }, { createdAt: range },
+          ...(scoped ? [{ targets: { $elemMatch: { ...targetMatch, publishedAt: range } } }] : [])],
       } },
+      // Scope before deriving any display fields. Account and platform must match the same target.
+      ...(scoped ? [
+        { $set: { targets: { $filter: { input: '$targets', as: 'target', cond: { $and: [
+          ...(dto.accountId ? [{ $eq: ['$$target.accountId', new Types.ObjectId(dto.accountId)] }] : []),
+          ...(dto.platform ? [{ $eq: ['$$target.platform', dto.platform] }] : []),
+        ] } } } } },
+        { $set: {
+          status: { $switch: { branches: [
+            { case: { $in: ['$status', [PostStatus.DRAFT, PostStatus.ARCHIVED]] }, then: '$status' },
+            { case: { $setEquals: ['$targets.status', [PostTargetStatus.PUBLISHED]] }, then: PostStatus.PUBLISHED },
+            { case: { $in: [PostTargetStatus.PROCESSING, '$targets.status'] }, then: PostStatus.PUBLISHING },
+            { case: { $in: [PostTargetStatus.PENDING, '$targets.status'] }, then: { $cond: [
+              { $eq: ['$status', PostStatus.SCHEDULED] }, PostStatus.SCHEDULED, PostStatus.PUBLISHING,
+            ] } },
+            { case: { $in: [PostTargetStatus.PUBLISHED, '$targets.status'] }, then: PostStatus.PARTIALLY_PUBLISHED },
+            { case: { $in: [PostTargetStatus.FAILED, '$targets.status'] }, then: PostStatus.FAILED },
+            { case: { $in: [PostTargetStatus.AWAITING_SHARE, '$targets.status'] }, then: PostStatus.AWAITING_SHARE },
+          ], default: PostStatus.ARCHIVED } },
+          // Never borrow another account's publication time, even for legacy targets without a date.
+          publishedAt: { $max: { $map: { input: { $filter: {
+            input: '$targets', as: 'target', cond: { $eq: ['$$target.status', PostTargetStatus.PUBLISHED] },
+          } }, as: 'target', in: '$$target.publishedAt' } } },
+        } },
+      ] : []),
       { $addFields: { calendarAt: { $cond: [
         { $eq: ['$status', PostStatus.DRAFT] }, '$createdAt',
         { $ifNull: ['$publishedAt', { $ifNull: ['$scheduledAt', '$createdAt'] }] },
@@ -104,7 +145,10 @@ export class PostsService {
       { $limit: pageSize + 1 },
       { $project: {
         calendarAt: 1, status: 1, userId: 1,
-        preview: { $substrCP: [{ $ifNull: ['$baseContent', ''] }, 0, 180] },
+        preview: { $substrCP: [dto.accountId ? { $let: {
+          vars: { content: { $ifNull: [{ $arrayElemAt: ['$targets.platformContent', 0] }, ''] } },
+          in: { $cond: [{ $ne: ['$$content', ''] }, '$$content', { $ifNull: ['$baseContent', ''] }] },
+        } } : { $ifNull: ['$baseContent', ''] }, 0, 180] },
         platforms: { $setUnion: [{ $ifNull: ['$targets.platform', []] }, []] },
         accountIds: { $setUnion: [{ $ifNull: ['$targets.accountId', []] }, []] },
         isMine: { $eq: ['$userId', new Types.ObjectId(userId)] },

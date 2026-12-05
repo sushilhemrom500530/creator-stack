@@ -52,7 +52,7 @@ export class PostsController {
   }
 
   @Get('calendar')
-  @ApiOperation({ summary: 'List workspace calendar entries within a half-open date range' })
+  @ApiOperation({ summary: 'List workspace calendar entries; account/platform filters scope target status and date within a half-open range' })
   calendar(@CurrentUser('userId') userId: string, @Query() dto: CalendarQueryDto) {
     return this.postsService.calendar(userId, dto);
   }

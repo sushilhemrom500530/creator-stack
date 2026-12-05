@@ -3,14 +3,14 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Modal, Spin } from "antd";
-import { postsApi } from "@/lib/api";
+import { postsApi, type CalendarEntry } from "@/lib/api";
 import type { PostRecord } from "../posts";
 import { isValidHttpUrl } from "../create-post/post-rules";
 import { platformName, statuses } from "./calendar-utils";
 
 type Detail = PostRecord & { userId?: { name?: string } | null };
 
-export default function PostPreview({ id, onClose }: { id: string; onClose: () => void }) {
+export default function PostPreview({ id, accountId, platform, entry, onClose }: { id: string; accountId?: string; platform?: string; entry?: CalendarEntry; onClose: () => void }) {
     const [post, setPost] = useState<Detail | null>(null);
     const [error, setError] = useState("");
     const [attempt, setAttempt] = useState(0);
@@ -20,13 +20,16 @@ export default function PostPreview({ id, onClose }: { id: string; onClose: () =
             .catch((err: unknown) => { if (active) setError(err instanceof Error ? err.message : "Could not load this post."); });
         return () => { active = false; };
     }, [id, attempt]);
+    const scoped = Boolean(accountId || platform);
 
     return (
         <Modal open title="Post details" onCancel={onClose} footer={null} width={560}>
-            {error ? <div role="alert">{error} <button className="underline" onClick={() => { setError(""); setAttempt(attempt + 1); }}>Retry</button></div>
+            {error ? <div role="alert">{error} <button className="btn underline" onClick={() => { setError(""); setAttempt(attempt + 1); }}>Retry</button></div>
                 : !post ? <div className="py-8 text-center"><Spin /></div>
                 : <div className="space-y-4">
                     <div className="flex gap-2 items-center flex-wrap">
+                        {scoped && entry && <span className={`rounded-md px-2 py-1 text-xs font-semibold ${statuses[entry.status].color}`}>Selected targets: {statuses[entry.status].label} · {new Date(entry.calendarAt).toLocaleString()}</span>}
+                        {scoped && <span className="text-xs text-slate-500">Overall post:</span>}
                         <span className={`rounded-md px-2 py-1 text-xs font-semibold ${statuses[post.status].color}`}>{statuses[post.status].label}</span>
                         {post.userId?.name && <span className="text-sm">{post.userId.name}</span>}
                     </div>
@@ -41,11 +44,13 @@ export default function PostPreview({ id, onClose }: { id: string; onClose: () =
                     <ul className="divide-y divide-slate-200 dark:divide-zinc-800">
                         {post.targets.map((t, index) => (
                             <li key={index} className="py-2 text-sm">
+                                {scoped && (!platform || t.platform === platform) && (!accountId || (typeof t.accountId === "object" ? t.accountId?._id : t.accountId) === accountId) && <p className="text-xs font-semibold text-primary">Selected target</p>}
                                 <div className="flex justify-between gap-3">
                                     <span>{platformName(t.platform)}{typeof t.accountId === "object" && t.accountId?.accountName && ` · ${t.accountId.accountName}`}</span>
                                     <span className="capitalize">{t.status.replaceAll("_", " ")}</span>
                                 </div>
                                 {t.errorMessage && <p className="text-rose-600 text-xs mt-1">{t.errorMessage}</p>}
+                                {scoped && (!platform || t.platform === platform) && (!accountId || (typeof t.accountId === "object" ? t.accountId?._id : t.accountId) === accountId) && t.platformContent && <p className="mt-1 whitespace-pre-wrap break-words">{t.platformContent}</p>}
                                 {t.externalPostUrl && isValidHttpUrl(t.externalPostUrl) && <a href={t.externalPostUrl} target="_blank" rel="noopener noreferrer" className="text-primary underline">View published post</a>}
                             </li>
                         ))}

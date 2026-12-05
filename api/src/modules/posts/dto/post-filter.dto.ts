@@ -5,6 +5,16 @@ import { PostStatus } from '../schemas/post.schema';
 import { SocialPlatform } from '../../social-accounts/schemas/social-account.schema';
 
 export class CalendarQueryDto {
+  @ApiPropertyOptional({ description: 'Scope status, date and platforms to this workspace account' })
+  @IsOptional()
+  @IsMongoId()
+  accountId?: string;
+
+  @ApiPropertyOptional({ enum: SocialPlatform })
+  @IsOptional()
+  @IsEnum(SocialPlatform)
+  platform?: SocialPlatform;
+
   @IsMongoId()
   workspaceId: string;
 

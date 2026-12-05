@@ -5,6 +5,7 @@ import Link from "next/link";
 import { Modal, Spin } from "antd";
 import { CalendarDays, ChevronLeft, ChevronRight, Plus } from "lucide-react";
 import { postsApi, socialAccountsApi, type CalendarEntry } from "@/lib/api";
+import { Select } from "@/components/reuseable/form-controls";
 import WorkspaceContent from "../shared/workspace-content";
 import { addDays, calendarPeriod, dayKey, dayLabel, platformName, statuses, timeLabel, type CalendarView } from "./calendar-utils";
 import PostPreview from "./post-preview";
@@ -14,7 +15,7 @@ const control = "btn rounded-lg border border-slate-200 bg-white px-3 py-2 text-
 function Entries({ entries, open }: { entries: CalendarEntry[]; open: (id: string) => void }) {
     return <ul className="divide-y divide-slate-100 dark:divide-zinc-800">
         {entries.map((p) => <li key={p._id}>
-            <button onClick={() => open(p._id)} className="w-full rounded-lg px-2 py-3 text-left hover:bg-slate-50 dark:hover:bg-zinc-800">
+            <button onClick={() => open(p._id)} className="btn w-full rounded-lg px-2 py-3 text-left hover:bg-slate-50 dark:hover:bg-zinc-800">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
                     <time dateTime={p.calendarAt} className="font-semibold">{timeLabel(p.calendarAt)}</time>
                     <span className={`rounded-md px-2 py-0.5 ${statuses[p.status].color}`}>{statuses[p.status].label}</span>
@@ -45,7 +46,7 @@ function WorkspaceCalendar({ workspaceId }: { workspaceId: string }) {
     const { start, end, days } = calendarPeriod(anchor, view);
     const from = start.toISOString();
     const until = end.toISOString();
-    const key = from + "/" + until;
+    const key = JSON.stringify([workspaceId, from, until, accountId, platform]);
     useEffect(() => {
         let active = true;
         socialAccountsApi.getAccounts(workspaceId).then((items) => { if (active) { setAccounts(items); setAccountError(""); } })
@@ -62,7 +63,7 @@ function WorkspaceCalendar({ workspaceId }: { workspaceId: string }) {
                 const entries = new Map<string, CalendarEntry>();
                 let after: string | undefined;
                 do {
-                    const page = await postsApi.getCalendar({ workspaceId, start: from, end: until, after }, controller.signal);
+                    const page = await postsApi.getCalendar({ workspaceId, start: from, end: until, after, accountId: accountId || undefined, platform: platform || undefined }, controller.signal);
                     for (const entry of page.entries) entries.set(entry._id, entry);
                     after = page.nextCursor || undefined;
                 } while (after && !controller.signal.aborted);
@@ -86,7 +87,7 @@ function WorkspaceCalendar({ workspaceId }: { workspaceId: string }) {
             window.removeEventListener("focus", refresh);
             document.removeEventListener("visibilitychange", refresh);
         };
-    }, [workspaceId, from, until, key, retry]);
+    }, [workspaceId, from, until, key, retry, accountId, platform]);
 
     const { byDay, platforms, authors, availableStatuses, count, totals } = useMemo(() => {
         const byDay = new Map<string, CalendarEntry[]>();
@@ -99,8 +100,7 @@ function WorkspaceCalendar({ workspaceId }: { workspaceId: string }) {
             p.platforms.forEach((name) => platforms.add(name));
             availableStatuses.add(p.status);
             if (p.userId?.name) authors.set(p.userId._id, p.userId.name);
-            if ((platform && !p.platforms.includes(platform)) || (status && status !== p.status)) continue;
-            if (accountId && !p.accountIds?.includes(accountId)) continue;
+            if (status && status !== p.status) continue;
             if (author.id === "me" ? !p.isMine : author.id && p.userId?._id !== author.id) continue;
             if (p.status === "scheduled") totals.scheduled++;
             if (p.status === "published") totals.published++;
@@ -146,27 +146,27 @@ function WorkspaceCalendar({ workspaceId }: { workspaceId: string }) {
                 </div>
                 <div role="group" aria-label="Calendar view" className="flex rounded-xl bg-slate-100 p-1 dark:bg-zinc-800">
                     {(["month", "week", "list"] as const).map((mode) =>
-                        <button key={mode} aria-pressed={view === mode} onClick={() => setView(mode)} className={`rounded-lg px-4 py-1.5 text-sm font-semibold capitalize ${view === mode ? "bg-white text-primary shadow-sm dark:bg-zinc-900" : ""}`}>{mode}</button>)}
+                        <button key={mode} aria-pressed={view === mode} onClick={() => setView(mode)} className={`btn rounded-lg px-4 py-1.5 text-sm font-semibold capitalize ${view === mode ? "bg-white text-primary shadow-sm dark:bg-zinc-900" : ""}`}>{mode}</button>)}
                 </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-                <select aria-label="Platform" value={platform} onChange={(e) => { setPlatform(e.target.value); setAccountId(""); }} className={control}>
+                <Select aria-label="Platform" value={platform} onChange={(e) => { setPlatform(e.target.value); setAccountId(""); }} className={control}>
                     <option value="">All platforms</option>{platforms.map((p) => <option key={p} value={p}>{platformName(p)}</option>)}
-                </select>
-                <select aria-label="Connected account" value={accountId} onChange={(e) => setAccountId(e.target.value)} className={control}>
+                </Select>
+                <Select aria-label="Connected account" value={accountId} onChange={(e) => setAccountId(e.target.value)} className={control}>
                     <option value="">All accounts</option>{accounts.filter((a) => !platform || a.platform === platform).map((a) => <option key={a._id} value={a._id}>{a.accountName} · {platformName(a.platform)}</option>)}
-                </select>
-                <select aria-label="Post status" value={status} onChange={(e) => setStatus(e.target.value)} className={control}>
+                </Select>
+                <Select aria-label="Post status" value={status} onChange={(e) => setStatus(e.target.value)} className={control}>
                     <option value="">All statuses</option>{[...availableStatuses].sort().map((s) => <option key={s} value={s}>{statuses[s].label}</option>)}
-                </select>
-                <select aria-label="Author" value={author.id} onChange={(e) => setAuthor({ id: e.target.value, label: e.target.selectedOptions[0].text })} className={control}>
+                </Select>
+                <Select aria-label="Author" value={author.id} onChange={(e) => setAuthor({ id: e.target.value, label: e.target.selectedOptions[0].text })} className={control}>
                     <option value="">Everyone</option><option value="me">Only me</option>{authors.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
-                </select>
-                {hasFilters && <button onClick={resetFilters} className="px-2 text-xs font-semibold text-primary">Clear filters</button>}
+                </Select>
+                {hasFilters && <button onClick={resetFilters} className="btn px-2 text-xs font-semibold text-primary">Clear filters</button>}
                 <span className="ml-auto text-xs text-slate-500">{Intl.DateTimeFormat().resolvedOptions().timeZone}</span>
             </div>
-            {accountError && <p role="alert" className="text-sm text-amber-700">{accountError} <button className="underline" onClick={() => setRetry((r) => r + 1)}>Retry</button></p>}
-            {error && <div role="alert" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">{error} <button className="underline" onClick={() => { setProblem(null); setRetry(retry + 1); }}>Retry</button></div>}
+            {accountError && <p role="alert" className="text-sm text-amber-700">{accountError} <button className="btn underline" onClick={() => setRetry((r) => r + 1)}>Retry</button></p>}
+            {error && <div role="alert" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">{error} <button className="btn underline" onClick={() => { setProblem(null); setRetry(retry + 1); }}>Retry</button></div>}
             {!ready && !error && <div role="status" className="py-16 text-center"><Spin /> <span className="sr-only">Loading posts</span></div>}
             {ready && <>
                 <p role="status" className="text-xs text-slate-500">{count ? `${count} ${count === 1 ? "post" : "posts"} in view` : hasFilters ? "No posts match these filters." : "No posts in this period."}</p>
@@ -181,14 +181,14 @@ function WorkspaceCalendar({ workspaceId }: { workspaceId: string }) {
                         const isToday = date === today;
                         const limit = view === "week" ? 8 : 3;
                         return <div key={date} className={`min-w-0 border-t border-r border-slate-100 p-1 last:border-r-0 sm:p-2 dark:border-zinc-800 ${view === "week" ? "min-h-48" : "min-h-20 sm:min-h-32"} ${day.getMonth() !== anchor.getMonth() && view === "month" ? "bg-slate-50 dark:bg-zinc-950" : ""}`}>
-                            <button aria-label={`${dayLabel(day)}, ${posts.length} posts`} aria-current={isToday ? "date" : undefined} onClick={() => setSelectedDay(day)} className={`flex h-7 w-7 items-center justify-center rounded-full text-xs font-semibold ${isToday ? "bg-primary text-white" : "hover:bg-primary/10"}`}>{day.getDate()}</button>
-                            {posts.length > 0 && <button onClick={() => setSelectedDay(day)} className="mt-1 rounded bg-primary/10 px-1.5 py-0.5 text-xs font-semibold text-primary">{posts.length}<span className="hidden sm:inline"> {posts.length === 1 ? "post" : "posts"}</span></button>}
+                            <button aria-label={`${dayLabel(day)}, ${posts.length} posts`} aria-current={isToday ? "date" : undefined} onClick={() => setSelectedDay(day)} className={`btn flex h-7 w-7 items-center justify-center rounded-full text-xs font-semibold ${isToday ? "bg-primary text-white" : "hover:bg-primary/10"}`}>{day.getDate()}</button>
+                            {posts.length > 0 && <button onClick={() => setSelectedDay(day)} className="btn mt-1 rounded bg-primary/10 px-1.5 py-0.5 text-xs font-semibold text-primary">{posts.length}<span className="hidden sm:inline"> {posts.length === 1 ? "post" : "posts"}</span></button>}
                             <div className="mt-1 hidden space-y-1 sm:block">{posts.slice(0, limit).map((p) =>
-                                <button key={p._id} onClick={() => openPost(p._id)} title={p.preview} className={`block w-full rounded-md px-2 py-1 text-left ${statuses[p.status].color}`}>
+                                <button key={p._id} onClick={() => openPost(p._id)} title={p.preview} className={`btn block w-full rounded-md px-2 py-1 text-left ${statuses[p.status].color}`}>
                                     <span className="block truncate text-xs">{timeLabel(p.calendarAt)} · {statuses[p.status].label}</span>
                                     <span className="block truncate text-xs font-semibold">{p.preview}</span>
                                 </button>)}
-                                {posts.length > limit && <button onClick={() => setSelectedDay(day)} className="text-xs font-semibold text-primary">+{posts.length - limit} more</button>}
+                                {posts.length > limit && <button onClick={() => setSelectedDay(day)} className="btn text-xs font-semibold text-primary">+{posts.length - limit} more</button>}
                             </div>
                         </div>;
                     })}</div>
@@ -199,8 +199,8 @@ function WorkspaceCalendar({ workspaceId }: { workspaceId: string }) {
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><p className="text-sm text-slate-500">{byDay.get(dayKey(selectedDay))?.length || 0} posts{hasFilters ? " matching filters" : " planned for this day"}</p><Link href={`/user/create-post?date=${selectedDay.getFullYear()}-${String(selectedDay.getMonth() + 1).padStart(2, "0")}-${String(selectedDay.getDate()).padStart(2, "0")}`} className="btn rounded-lg bg-primary px-3 py-2 text-sm font-semibold text-white">Create post for this day</Link></div>
             {byDay.has(dayKey(selectedDay)) ? <Entries entries={byDay.get(dayKey(selectedDay))!} open={openPost} /> : <p>No posts for this day{hasFilters ? " with these filters" : ""}.</p>}
         </Modal>}
-        <p className="text-xs text-slate-500 dark:text-zinc-400">Each post is counted once, even when it targets several accounts. Drafts appear on their creation date. Times use {Intl.DateTimeFormat().resolvedOptions().timeZone}.</p>
-        {selectedPost && <PostPreview key={selectedPost} id={selectedPost} onClose={() => setSelectedPost("")} />}
+        <p className="text-xs text-slate-500 dark:text-zinc-400">Scheduled posts appear on their planned day, published posts on their publication day, and drafts on the day they were created. Each post is counted once. Times use {Intl.DateTimeFormat().resolvedOptions().timeZone}.</p>
+        {selectedPost && <PostPreview key={selectedPost} id={selectedPost} accountId={accountId} platform={platform} entry={snapshot?.key === key ? snapshot.entries.find((p) => p._id === selectedPost) : undefined} onClose={() => setSelectedPost("")} />}
     </div>;
 }
 
