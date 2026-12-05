@@ -94,13 +94,13 @@ test('reports hide previous account data on failure and recover without losing f
         return route.fallback();
     });
     await page.getByRole('button', { name: /Studio Instagram/ }).click();
-    await expect(page.getByRole('alert')).toContainText('Account report temporarily unavailable');
+    await expect(page.getByRole('main').getByRole('alert')).toContainText('Account report temporarily unavailable');
     await expect(page.getByText('Our next chapter starts here')).toHaveCount(0);
     await expect(page.getByRole('button', { name: /Studio Instagram/ })).toHaveAttribute('aria-pressed', 'true');
     await page.unroute('**/analytics/workspace-report?**');
     await page.getByRole('button', { name: 'Retry', exact: true }).click();
     await expect(page.getByText('Instagram studio launch')).toBeVisible();
-    await expect(page.getByRole('alert')).toHaveCount(0);
+    await expect(page.getByRole('main').getByRole('alert')).toHaveCount(0);
 });
 
 test('report refresh updates platform metrics for the selected account', async ({ page }) => {
@@ -126,7 +126,7 @@ test('report refresh updates platform metrics for the selected account', async (
     // Focus refreshes the report without changing the manual revision counter.
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     await nextMetric;
-    expect(metricRequests).toBeGreaterThan(before);
+    await expect.poll(() => metricRequests).toBeGreaterThan(before);
     await expect(page.getByRole('button', { name: /Studio Instagram/ })).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByRole('heading', { name: 'Engagement breakdown' })).toBeVisible();
 });
