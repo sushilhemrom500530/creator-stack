@@ -14,6 +14,7 @@ import { CloudinaryStorageProvider } from './storage/cloudinary.storage';
 import { S3StorageProvider } from './storage/s3.storage';
 import { Workspace, WorkspaceDocument } from '../workspaces/schemas/workspace.schema';
 import { Post, PostDocument, PostStatus } from '../posts/schemas/post.schema';
+import { SocialAccount, SocialAccountDocument } from '../social-accounts/schemas/social-account.schema';
 
 export interface FileValidationOptions {
   allowedMimeTypes?: string[];
@@ -53,6 +54,20 @@ export class UploadsService {
     'video/webm',
     'video/x-m4v',
     'application/pdf',
+    'audio/mpeg',
+    'audio/mp4',
+    'audio/wav',
+    'audio/x-wav',
+    'audio/ogg',
+    'text/plain',
+    'text/csv',
+    'application/msword',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'application/vnd.ms-excel',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    'application/vnd.ms-powerpoint',
+    'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    'application/zip',
   ];
   private readonly defaultMaxSize = MAX_UPLOAD_BYTES;
 
@@ -62,6 +77,7 @@ export class UploadsService {
     private readonly cloudinaryStorage: CloudinaryStorageProvider,
     private readonly s3Storage: S3StorageProvider,
     @InjectModel(Post.name) private readonly posts: Model<PostDocument>,
+    @InjectModel(SocialAccount.name) private readonly accounts: Model<SocialAccountDocument>,
   ) {}
 
   private async verifyWorkspaceAccess(workspaceId: string, userId: string): Promise<WorkspaceDocument> {
@@ -101,7 +117,7 @@ export class UploadsService {
     // Validate MIME type
     if (!this.defaultAllowedMimes.includes(file.mimetype)) {
       throw new BadRequestException(
-        `${file.originalname}: unsupported file type (${file.mimetype || 'unknown'}). Use JPG, PNG, WEBP, GIF, MP4, MOV, WEBM or PDF.`,
+        `${file.originalname}: unsupported file type (${file.mimetype || 'unknown'}). Choose an image, video, audio file, PDF, Office document, text file or ZIP archive.`,
       );
     }
 
@@ -171,14 +187,11 @@ export class UploadsService {
   async findAll(
     workspaceId: string,
     userId: string,
-    filter: { resourceType?: string; search?: string; page?: number; limit?: number },
+    filter: { accountId?: string; resourceType?: string; search?: string; page?: number; limit?: number },
   ) {
     await this.verifyWorkspaceAccess(workspaceId, userId);
 
-    const query: Record<string, any> = {
-      workspaceId: new Types.ObjectId(workspaceId),
-      isDeleted: false,
-    };
+    const query = await this.mediaScope(workspaceId, filter.accountId);
 
     if (filter.resourceType && filter.resourceType !== 'all') {
       query.mimeType = filter.resourceType === 'raw' ? { $not: /^(image|video)\// } : { $regex: `^${filter.resourceType}/` };
@@ -195,7 +208,7 @@ export class UploadsService {
     const [items, total] = await Promise.all([
       this.mediaModel
         .find(query)
-        .sort({ createdAt: -1 })
+        .sort({ createdAt: -1, _id: -1 })
         .skip(skip)
         .limit(limit)
         .populate('userId', 'name email avatar')
@@ -251,10 +264,31 @@ export class UploadsService {
     return { message: 'Media deleted successfully.' };
   }
 
-  async summary(workspaceId: string, userId: string) {
+  private async mediaScope(workspaceId: string, accountId?: string): Promise<Record<string, any>> {
+    const scope = { workspaceId: new Types.ObjectId(workspaceId), isDeleted: false };
+    if (accountId === undefined) return scope;
+    if (!Types.ObjectId.isValid(accountId)) throw new BadRequestException('Invalid account ID.');
+    const account = new Types.ObjectId(accountId);
+    if (!await this.accounts.exists({ ...scope, _id: account })) {
+      throw new NotFoundException('Connected account not found in this workspace.');
+    }
+    // Uploads remain shared; account associations come from effective post media.
+    const posts = await this.posts.find({ ...scope, 'targets.accountId': account })
+      .select('mediaUrls targets.accountId targets.mediaOverrides').lean().exec();
+    const urls = new Set<string>();
+    for (const post of posts) {
+      for (const target of post.targets) {
+        if (!target.accountId.equals(account)) continue;
+        for (const url of target.mediaOverrides?.length ? target.mediaOverrides : post.mediaUrls || []) urls.add(url);
+      }
+    }
+    return { ...scope, $or: [{ url: { $in: [...urls] } }, { secureUrl: { $in: [...urls] } }] };
+  }
+
+  async summary(workspaceId: string, userId: string, accountId?: string) {
     await this.verifyWorkspaceAccess(workspaceId, userId);
     const rows = await this.mediaModel.aggregate([
-      { $match: { workspaceId: new Types.ObjectId(workspaceId), isDeleted: false } },
+      { $match: await this.mediaScope(workspaceId, accountId) },
       { $group: { _id: null, total: { $sum: 1 }, bytes: { $sum: '$size' },
         images: { $sum: { $cond: [{ $regexMatch: { input: '$mimeType', regex: '^image/' } }, 1, 0] } },
         videos: { $sum: { $cond: [{ $regexMatch: { input: '$mimeType', regex: '^video/' } }, 1, 0] } },

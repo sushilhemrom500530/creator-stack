@@ -34,7 +34,7 @@ test.beforeEach(async ({ page }) => {
         if (path.endsWith('/posts/calendar')) return json({ entries: [
             { _id: 'scheduled-1', calendarAt: date, preview: 'Launch day announcement', status: 'scheduled', platforms: ['facebook'], accountIds: [facebookId], userId: null, isMine: true },
             { _id: 'scheduled-2', calendarAt: date, preview: 'Behind the scenes', status: 'scheduled', platforms: ['instagram'], accountIds: [instagramId], userId: null, isMine: true },
-        ], nextCursor: null });
+        ].filter((p) => (!url.searchParams.get('accountId') || p.accountIds.includes(url.searchParams.get('accountId')!)) && (!url.searchParams.get('platform') || p.platforms.includes(url.searchParams.get('platform')!))), nextCursor: null });
         if (path.endsWith('/notifications/events')) return route.fulfill({ status: 503, body: '' });
         if (path.endsWith('/notifications/unread-count')) return json({ unreadCount: 0 });
         if (path.endsWith('/notifications')) return route.fulfill({ json: { data: [], meta: { total: 0 } } });
@@ -73,13 +73,62 @@ test('calendar displays daily counts and filters by connected account', async ({
     await page.goto('/user/calendar');
     await expect(page.getByRole('heading', { name: 'Content calendar' })).toBeVisible();
     await expect(page.getByRole('button', { name: '2 posts', exact: true })).toBeVisible();
+    const scopedRequest = page.waitForRequest((r) => r.url().includes('/posts/calendar') && new URL(r.url()).searchParams.get('accountId') === facebookId);
     await page.getByLabel('Connected account', { exact: true }).selectOption(facebookId);
+    await scopedRequest;
     await expect(page.getByText('Behind the scenes', { exact: true })).toHaveCount(0);
     await page.getByRole('button', { name: '1 post', exact: true }).click();
     const link = page.getByRole('link', { name: 'Create post for this day' });
     await expect(link).toHaveAttribute('href', /create-post\?date=\d{4}-\d{2}-15/);
     await page.getByRole('button', { name: 'Close', exact: true }).click();
     await page.screenshot({ path: '.tmp/workspace-browser/calendar-desktop.png', fullPage: true });
+});
+
+test('reports hide previous account data on failure and recover without losing filters', async ({ page }) => {
+    await page.goto('/user/dashboard');
+    await expect(page.getByText('Our next chapter starts here')).toBeVisible();
+    await page.route('**/analytics/workspace-report?**', async (route) => {
+        if (new URL(route.request().url()).searchParams.get('accountId') === instagramId) {
+            return route.fulfill({ status: 503, json: { message: 'Account report temporarily unavailable' } });
+        }
+        return route.fallback();
+    });
+    await page.getByRole('button', { name: /Studio Instagram/ }).click();
+    await expect(page.getByRole('alert')).toContainText('Account report temporarily unavailable');
+    await expect(page.getByText('Our next chapter starts here')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /Studio Instagram/ })).toHaveAttribute('aria-pressed', 'true');
+    await page.unroute('**/analytics/workspace-report?**');
+    await page.getByRole('button', { name: 'Retry', exact: true }).click();
+    await expect(page.getByText('Instagram studio launch')).toBeVisible();
+    await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('report refresh updates platform metrics for the selected account', async ({ page }) => {
+    let metricRequests = 0;
+    let reportRequests = 0;
+    await page.route('**/analytics/workspace-report?**', async (route) => {
+        reportRequests++;
+        return route.fulfill({ json: { data: { accounts, timeframe: '30d', generatedAt: new Date(now.getTime() + reportRequests * 1000).toISOString(),
+            start: now.toISOString(), end: now.toISOString(), timeline: [], recent: [], upcoming: [], activity: [], unreadNotifications: 0 } } });
+    });
+    await page.route('**/analytics/account-metrics?**', async (route) => {
+        metricRequests++;
+        return route.fulfill({ json: { data: { followers: 1500, pageLikes: null, views: metricRequests * 100,
+            likes: 0, comments: 0, shares: 0, engagements: 0, clicks: null, reach: null,
+            fetchedAt: new Date().toISOString(), note: '' } } });
+    });
+    await page.goto('/user/analytics');
+    await expect(page.getByRole('button', { name: 'Export CSV' })).toBeEnabled();
+    await page.getByRole('button', { name: /Studio Instagram/ }).click();
+    await expect(page.getByRole('button', { name: 'Export CSV' })).toBeEnabled();
+    const before = metricRequests;
+    const nextMetric = page.waitForRequest((request) => request.url().includes('/analytics/account-metrics?') && new URL(request.url()).searchParams.get('accountId') === instagramId);
+    // Focus refreshes the report without changing the manual revision counter.
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await nextMetric;
+    expect(metricRequests).toBeGreaterThan(before);
+    await expect(page.getByRole('button', { name: /Studio Instagram/ })).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByRole('heading', { name: 'Engagement breakdown' })).toBeVisible();
 });
 
 test('media deletion requires confirmation, preserves failed deletions, and filters files', async ({ page }) => {
@@ -113,4 +162,28 @@ test('media deletion requires confirmation, preserves failed deletions, and filt
     await page.getByRole('button', { name: 'Delete permanently' }).click();
     await expect(page.getByRole('heading', { name: 'Your library starts here' })).toBeVisible();
     expect(deletes).toBe(2);
+});
+
+test('media account filter scopes gallery and totals while keeping shared uploads accessible', async ({ page }) => {
+    const files = [
+        { _id: '444444444444444444444444', originalName: 'Page attachment.pdf', mimeType: 'application/pdf', secureUrl: 'https://example.invalid/page.pdf', size: 1024, createdAt: now.toISOString() },
+        { _id: '555555555555555555555555', originalName: 'Shared brief.pdf', mimeType: 'application/pdf', secureUrl: 'https://example.invalid/shared.pdf', size: 2048, createdAt: now.toISOString() },
+    ];
+    await page.route('**/api/**/uploads/**', async (route) => {
+        const url = new URL(route.request().url());
+        const accountId = url.searchParams.get('accountId');
+        const selected = accountId === facebookId ? files.slice(0, 1) : accountId ? [] : files;
+        if (url.pathname.endsWith('/summary')) return route.fulfill({ json: { data: { total: selected.length, bytes: selected.reduce((total, file) => total + file.size, 0), images: 0, videos: 0, documents: selected.length } } });
+        return route.fulfill({ json: { data: selected, meta: { total: selected.length, page: 1, limit: 24, totalPages: 1 } } });
+    });
+    await page.goto('/user/media-library');
+    await expect(page.getByRole('heading', { name: 'Shared brief.pdf' })).toBeVisible();
+    const summaryRequest = page.waitForRequest((request) => request.url().includes('/uploads/summary?') && new URL(request.url()).searchParams.get('accountId') === facebookId);
+    await page.getByLabel('Connected account', { exact: true }).selectOption(facebookId);
+    await summaryRequest;
+    await expect(page.getByRole('heading', { name: 'Page attachment.pdf' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Shared brief.pdf' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Upload media', exact: true })).toBeEnabled();
+    await page.getByRole('button', { name: 'View all workspace media' }).click();
+    await expect(page.getByRole('heading', { name: 'Shared brief.pdf' })).toBeVisible();
 });

@@ -3,6 +3,7 @@ import { IsIn, IsInt, IsMongoId, IsOptional, IsString, Max, MaxLength, Min } fro
 
 export class GalleryQueryDto {
   @IsMongoId() workspaceId: string;
+  @IsOptional() @IsMongoId() accountId?: string;
   @IsOptional() @IsIn(['all', 'image', 'video', 'raw']) resourceType?: string;
   @IsOptional() @IsString() @MaxLength(200) search?: string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) page = 1;

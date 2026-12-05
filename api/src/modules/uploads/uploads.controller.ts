@@ -130,6 +130,7 @@ export class UploadsController {
   @Get('gallery')
   @ApiOperation({ summary: 'Get workspace media gallery with filters and pagination' })
   @ApiQuery({ name: 'workspaceId', required: true })
+  @ApiQuery({ name: 'accountId', required: false })
   @ApiQuery({ name: 'resourceType', required: false, enum: ['all', 'image', 'video', 'raw'] })
   @ApiQuery({ name: 'search', required: false })
   @ApiQuery({ name: 'page', required: false, type: Number })
@@ -143,7 +144,7 @@ export class UploadsController {
 
   @Get('summary')
   summary(@CurrentUser('userId') userId: string, @Query() query: GalleryQueryDto) {
-    return this.uploadsService.summary(query.workspaceId, userId);
+    return this.uploadsService.summary(query.workspaceId, userId, query.accountId);
   }
 
   /**

@@ -74,7 +74,8 @@ export class CloudinaryStorageProvider implements StorageProvider {
   async upload(file: Express.Multer.File, folder = 'creator-stack'): Promise<UploadResult> {
     const { cloudName, apiKey, apiSecret } = this.requireCredentials();
 
-    const resourceType = file.mimetype.startsWith('video/') ? 'video' : 'image';
+    const resourceType = file.mimetype.startsWith('video/') || file.mimetype.startsWith('audio/') ? 'video'
+      : file.mimetype.startsWith('image/') || file.mimetype === 'application/pdf' ? 'image' : 'raw';
     const timestamp = Math.floor(Date.now() / 1000);
     const signed = { folder, timestamp, unique_filename: 'true', use_filename: 'false' };
 
@@ -120,7 +121,8 @@ export class CloudinaryStorageProvider implements StorageProvider {
       publicId: data.public_id,
       url: data.secure_url,
       secureUrl: data.secure_url,
-      thumbnailUrl: buildCloudinaryThumbnailUrl(cloudName, finalType, data.public_id),
+      thumbnailUrl: file.mimetype.startsWith('image/') || file.mimetype.startsWith('video/')
+        ? buildCloudinaryThumbnailUrl(cloudName, finalType, data.public_id) : undefined,
       format: data.format || (finalType === 'video' ? 'mp4' : 'jpg'),
       resourceType: finalType,
       bytes: data.bytes || file.size,

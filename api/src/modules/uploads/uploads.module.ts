@@ -7,6 +7,7 @@ import { Workspace, WorkspaceSchema } from '../workspaces/schemas/workspace.sche
 import { CloudinaryStorageProvider } from './storage/cloudinary.storage';
 import { S3StorageProvider } from './storage/s3.storage';
 import { Post, PostSchema } from '../posts/schemas/post.schema';
+import { SocialAccount, SocialAccountSchema } from '../social-accounts/schemas/social-account.schema';
 
 @Module({
   imports: [
@@ -14,6 +15,7 @@ import { Post, PostSchema } from '../posts/schemas/post.schema';
       { name: Media.name, schema: MediaSchema },
       { name: Workspace.name, schema: WorkspaceSchema },
       { name: Post.name, schema: PostSchema },
+      { name: SocialAccount.name, schema: SocialAccountSchema },
     ]),
   ],
   controllers: [UploadsController],
