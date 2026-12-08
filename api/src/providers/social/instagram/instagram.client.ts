@@ -26,7 +26,7 @@ export class InstagramClient {
     const fields = 'id,username,name,profile_picture_url,followers_count,media_count,biography,website';
     const url = `${this.getGraphApiUrl()}/${igUserId}?fields=${fields}&access_token=${pageAccessToken}`;
 
-    const response = await fetch(url, { method: 'GET' });
+    const response = await fetch(url, { method: 'GET', signal: AbortSignal.timeout(30_000) });
     const data = await response.json();
 
     if (!response.ok || data.error) {

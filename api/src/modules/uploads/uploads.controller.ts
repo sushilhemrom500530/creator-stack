@@ -144,7 +144,7 @@ export class UploadsController {
 
   @Get('summary')
   summary(@CurrentUser('userId') userId: string, @Query() query: GalleryQueryDto) {
-    return this.uploadsService.summary(query.workspaceId, userId, query.accountId);
+    return this.uploadsService.summary(query.workspaceId, userId, query.accountId, query.platform);
   }
 
   /**

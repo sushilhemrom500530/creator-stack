@@ -11,4 +11,8 @@ export class ReportingQueryDto {
   @IsOptional()
   @IsMongoId()
   accountId?: string;
+
+  @IsOptional()
+  @IsIn(['facebook', 'instagram', 'threads', 'linkedin', 'x', 'tiktok', 'pinterest', 'youtube'])
+  platform?: string;
 }

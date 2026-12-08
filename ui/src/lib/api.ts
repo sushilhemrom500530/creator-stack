@@ -326,11 +326,11 @@ export const uploadsApi = {
     return data?.data || data;
   },
 
-  getGallery: (params: { workspaceId: string; accountId?: string; resourceType?: string; search?: string; page?: number; limit?: number }, signal?: AbortSignal) =>
+  getGallery: (params: { workspaceId: string; accountId?: string; platform?: string; resourceType?: string; search?: string; page?: number; limit?: number }, signal?: AbortSignal) =>
     request<{ data: UploadedMedia[]; meta: { total: number; page: number; limit: number; totalPages: number } }>('/uploads/gallery', { params, signal, includeEnvelope: true }),
 
-  getSummary: (workspaceId: string, signal?: AbortSignal, accountId?: string) =>
-    request<{ total: number; bytes: number; images: number; videos: number; documents: number }>('/uploads/summary', { params: { workspaceId, accountId }, signal }),
+  getSummary: (workspaceId: string, signal?: AbortSignal, accountId?: string, platform?: string) =>
+    request<{ total: number; bytes: number; images: number; videos: number; documents: number }>('/uploads/summary', { params: { workspaceId, accountId, platform }, signal }),
 
   deleteMedia: (id: string) =>
     api.delete<any>(`/uploads/${id}`),
@@ -371,8 +371,8 @@ export const aiApi = {
 
 // Analytics API Endpoints
 export const analyticsApi = {
-  getWorkspaceReport: (workspaceId: string, timeframe: string, accountId?: string, signal?: AbortSignal) =>
-    request<WorkspaceReport>('/analytics/workspace-report', { params: { workspaceId, timeframe, accountId }, signal }),
+  getWorkspaceReport: (workspaceId: string, timeframe: string, accountId?: string, signal?: AbortSignal, platform?: string) =>
+    request<WorkspaceReport>('/analytics/workspace-report', { params: { workspaceId, timeframe, accountId, platform }, signal }),
   getAccountMetrics: (workspaceId: string, timeframe: string, accountId: string, signal?: AbortSignal) =>
     request<AccountMetrics>('/analytics/account-metrics', { params: { workspaceId, timeframe, accountId }, signal }),
   getOverview: (workspaceId: string, timeframe = '30d') =>

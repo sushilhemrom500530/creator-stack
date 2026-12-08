@@ -229,11 +229,16 @@ export class FacebookClient {
     ].join(',');
 
     try {
-      return await this.graphRequest<FacebookInsightsResponse>('GET', `${pageId}/insights`, {
+      const [primary, likes] = await Promise.allSettled([this.graphRequest<FacebookInsightsResponse>('GET', `${pageId}/insights`, {
         accessToken: pageAccessToken,
         query: { metric: metrics, period: 'day', since, until },
         fallbackError: 'Failed to fetch Facebook Page insights',
-      });
+      }), this.graphRequest<FacebookInsightsResponse>('GET', `${pageId}/insights`, {
+        accessToken: pageAccessToken,
+        query: { metric: 'page_actions_post_reactions_like_total', period: 'day', since, until },
+        fallbackError: 'Post like reactions are unavailable for this Page',
+      })]);
+      return { data: [ ...(primary.status === 'fulfilled' ? primary.value.data : []), ...(likes.status === 'fulfilled' ? likes.value.data : []) ] };
     } catch (error: any) {
       this.logger.warn(`Failed to fetch Facebook Page insights: ${error.message}`);
       return { data: [] };

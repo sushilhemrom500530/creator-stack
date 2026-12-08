@@ -17,6 +17,8 @@ export interface WorkspaceReport {
     unreadNotifications: number;
 }
 export interface AccountMetrics {
+    supportedMetrics?: string[];
+    availability?: 'available' | 'partial' | 'unavailable' | 'unsupported' | 'reconnect';
     followers: number | null; pageLikes: number | null; views: number | null;
     reach: number | null; likes: number | null; comments: number | null; shares: number | null;
     clicks: number | null; engagements: number | null; note: string; fetchedAt: string | null;

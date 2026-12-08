@@ -180,6 +180,19 @@ export class ThreadsClient {
   /**
    * Fetches Threads Account Insights & Metrics.
    */
+  async getFollowerCount(threadsUserId: string, accessToken: string): Promise<number | null> {
+    const url = new URL(`${this.baseUrl}/${threadsUserId}/threads_insights`);
+    url.searchParams.set('metric', 'followers_count');
+    url.searchParams.set('access_token', accessToken);
+    const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+    const data = await response.json();
+    if (!response.ok || data.error) return null;
+    const row = data.data?.find((metric: { name: string }) => metric.name === 'followers_count');
+    // Followers are a current total, never the sum of daily samples.
+    const value = row?.total_value?.value ?? row?.values?.at(-1)?.value;
+    return typeof value === 'number' && Number.isFinite(value) ? value : null;
+  }
+
   async getUserInsights(
     threadsUserId: string,
     accessToken: string,

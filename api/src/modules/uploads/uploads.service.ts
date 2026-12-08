@@ -187,11 +187,11 @@ export class UploadsService {
   async findAll(
     workspaceId: string,
     userId: string,
-    filter: { accountId?: string; resourceType?: string; search?: string; page?: number; limit?: number },
+    filter: { accountId?: string; platform?: string; resourceType?: string; search?: string; page?: number; limit?: number },
   ) {
     await this.verifyWorkspaceAccess(workspaceId, userId);
 
-    const query = await this.mediaScope(workspaceId, filter.accountId);
+    const query = await this.mediaScope(workspaceId, filter.accountId, filter.platform);
 
     if (filter.resourceType && filter.resourceType !== 'all') {
       query.mimeType = filter.resourceType === 'raw' ? { $not: /^(image|video)\// } : { $regex: `^${filter.resourceType}/` };
@@ -264,31 +264,33 @@ export class UploadsService {
     return { message: 'Media deleted successfully.' };
   }
 
-  private async mediaScope(workspaceId: string, accountId?: string): Promise<Record<string, any>> {
+  private async mediaScope(workspaceId: string, accountId?: string, platform?: string): Promise<Record<string, any>> {
     const scope = { workspaceId: new Types.ObjectId(workspaceId), isDeleted: false };
-    if (accountId === undefined) return scope;
-    if (!Types.ObjectId.isValid(accountId)) throw new BadRequestException('Invalid account ID.');
-    const account = new Types.ObjectId(accountId);
-    if (!await this.accounts.exists({ ...scope, _id: account })) {
+    if (accountId === undefined && !platform) return scope;
+    if (accountId !== undefined && !Types.ObjectId.isValid(accountId)) throw new BadRequestException('Invalid account ID.');
+    const accounts = await this.accounts.find({ ...scope, ...(accountId ? { _id: new Types.ObjectId(accountId) } : {}), ...(platform ? { platform } : {}) }).select('_id').lean();
+    if (accountId && !accounts.length) {
       throw new NotFoundException('Connected account not found in this workspace.');
     }
     // Uploads remain shared; account associations come from effective post media.
-    const posts = await this.posts.find({ ...scope, 'targets.accountId': account })
+    const accountIds = accounts.map((a) => a._id);
+    const ids = new Set(accountIds.map(String));
+    const posts = await this.posts.find({ ...scope, 'targets.accountId': { $in: accountIds } })
       .select('mediaUrls targets.accountId targets.mediaOverrides').lean().exec();
     const urls = new Set<string>();
     for (const post of posts) {
       for (const target of post.targets) {
-        if (!target.accountId.equals(account)) continue;
+        if (!ids.has(target.accountId.toString())) continue;
         for (const url of target.mediaOverrides?.length ? target.mediaOverrides : post.mediaUrls || []) urls.add(url);
       }
     }
     return { ...scope, $or: [{ url: { $in: [...urls] } }, { secureUrl: { $in: [...urls] } }] };
   }
 
-  async summary(workspaceId: string, userId: string, accountId?: string) {
+  async summary(workspaceId: string, userId: string, accountId?: string, platform?: string) {
     await this.verifyWorkspaceAccess(workspaceId, userId);
     const rows = await this.mediaModel.aggregate([
-      { $match: await this.mediaScope(workspaceId, accountId) },
+      { $match: await this.mediaScope(workspaceId, accountId, platform) },
       { $group: { _id: null, total: { $sum: 1 }, bytes: { $sum: '$size' },
         images: { $sum: { $cond: [{ $regexMatch: { input: '$mimeType', regex: '^image/' } }, 1, 0] } },
         videos: { $sum: { $cond: [{ $regexMatch: { input: '$mimeType', regex: '^video/' } }, 1, 0] } },
