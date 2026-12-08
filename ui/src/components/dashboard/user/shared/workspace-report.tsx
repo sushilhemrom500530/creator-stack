@@ -9,6 +9,8 @@ import { analyticsApi } from "@/lib/api";
 import type { AccountMetrics, ReportingPost, WorkspaceReport } from "@/types/reporting";
 import { Select } from "@/components/reuseable/form-controls";
 import WorkspaceContent from "./workspace-content";
+import AccountScopePicker, { useAccountScope } from "./account-scope";
+import { EngagementBreakdown, metricFields, supportedFields } from "./engagement-breakdown";
 import { platformName } from "../calender/calendar-utils";
 
 export const reportControl = "btn inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold dark:border-zinc-700 dark:bg-zinc-900";
@@ -43,28 +45,30 @@ function PostList({ posts, empty }: { posts: ReportingPost[]; empty: string }) {
 }
 
 function ReportBody({ workspaceId, analytics = false }: { workspaceId: string; analytics?: boolean }) {
-    const [accountId, setAccountId] = useState("");
+    const scope = useAccountScope(workspaceId);
+    const { accountId, platform, ready } = scope;
     const [timeframe, setTimeframe] = useState("30d");
     const [revision, setRevision] = useState(0);
     const [state, setState] = useState<{ key: string; report: WorkspaceReport } | null>(null);
     const [error, setError] = useState<{ key: string; message: string } | null>(null);
     const [refreshing, setRefreshing] = useState(false);
     const [metrics, setMetrics] = useState<{ key: string; values: Record<string, AccountMetrics | null> }>({ key: "", values: {} });
-    const key = `${workspaceId}:${timeframe}:${accountId}`;
-    const report = state?.key === key ? state.report : null;
+    const key = `${workspaceId}:${timeframe}:${platform}:${accountId}`;
+    const report = ready && state?.key === key ? state.report : null;
     const accounts = state?.report.accounts || [];
-    const selected = (report?.accounts || []).filter((a) => !accountId || a.id === accountId);
+    const selected = (report?.accounts || []).filter((a) => (!accountId || a.id === accountId) && (!platform || a.platform === platform));
     const metricIds = selected.map((a) => a.id).join(",");
     const reportVersion = report?.generatedAt;
 
     useEffect(() => {
+        if (!ready) return;
         const controller = new AbortController();
         let pending = false;
         async function refresh() {
             if (pending || document.hidden) return;
             pending = true; setRefreshing(true);
             try {
-                const report = await analyticsApi.getWorkspaceReport(workspaceId, timeframe, accountId || undefined, controller.signal);
+                const report = await analyticsApi.getWorkspaceReport(workspaceId, timeframe, accountId || undefined, controller.signal, platform || undefined);
                 if (!controller.signal.aborted) { setState({ key, report }); setError(null); }
             } catch (err) {
                 if (!controller.signal.aborted) setError({ key, message: err instanceof Error ? err.message : "Could not load this report." });
@@ -75,9 +79,10 @@ function ReportBody({ workspaceId, analytics = false }: { workspaceId: string; a
         window.addEventListener("focus", refresh);
         document.addEventListener("visibilitychange", refresh);
         return () => { controller.abort(); clearInterval(timer); window.removeEventListener("focus", refresh); document.removeEventListener("visibilitychange", refresh); };
-    }, [workspaceId, timeframe, accountId, key, revision]);
+    }, [workspaceId, timeframe, accountId, platform, key, revision, ready]);
 
     useEffect(() => {
+        if (!ready) return;
         const controller = new AbortController();
         const ids = metricIds.split(",").filter(Boolean);
         setMetrics((current) => current.key === key ? current : { key, values: {} });
@@ -86,16 +91,16 @@ function ReportBody({ workspaceId, analytics = false }: { workspaceId: string; a
                 const id = ids.shift()!;
                 let result: AccountMetrics | null = null;
                 try { result = await analyticsApi.getAccountMetrics(workspaceId, timeframe, id, controller.signal); } catch { /* Display an account-specific failure. */ }
-                if (!controller.signal.aborted) setMetrics((current) => ({ key, values: { ...current.values, [id]: result } }));
+                if (!controller.signal.aborted) setMetrics((current) => ({ key, values: { ...(current.key === key ? current.values : {}), [id]: result } }));
             }
         }
         void Promise.all([worker(), worker(), worker()]);
         return () => controller.abort();
-    }, [workspaceId, timeframe, key, metricIds, revision, reportVersion]);
+    }, [workspaceId, timeframe, key, metricIds, revision, reportVersion, ready]);
 
     const values = metrics.key === key ? metrics.values : {};
     const sum = (field: "published" | "scheduled" | "drafts" | "failed" | "unreadMessages") => selected.reduce((total, a) => total + a[field], 0);
-    const audience = selected.map((a) => values[a.id]?.followers ?? a.followers).filter((v): v is number => v !== null);
+    const audience = selected.map((a) => values[a.id]?.followers).filter((v): v is number => v != null);
     const totalMetric = (field: keyof Pick<AccountMetrics, "views" | "likes" | "engagements" | "pageLikes">) => {
         const available = selected.map((a) => values[a.id]?.[field]).filter((v): v is number => v != null);
         return { total: available.length ? available.reduce((a, b) => a + b, 0) : null, count: available.length };
@@ -103,9 +108,12 @@ function ReportBody({ workspaceId, analytics = false }: { workspaceId: string; a
     const views = totalMetric("views"), likes = totalMetric("likes"), engagements = totalMetric("engagements"), pageLikes = totalMetric("pageLikes");
     const coverage = (count: number) => `${count} of ${selected.length} accounts reporting · ${timeframe.replace("d", " days")}`;
     const max = Math.max(1, ...(report?.timeline.map((d) => d.published) || []));
+    const columns = metricFields.filter((field) => selected.some((a) => supportedFields(a, values[a.id]).includes(field.key)));
+    const onlyPersonal = selected.length > 0 && selected.every((a) => a.personal);
+    const metricValue = (total: number | null) => selected.some((a) => values[a.id] === undefined) && total === null ? "Loading…" : number(total);
     const exportReport = () => {
-        const rows: (string | number | null | undefined)[][] = [["Account", "Platform", "Period", "Followers", "Published", "Views", "Interactions", "Likes", "Comments", "Shares", "Metrics refreshed", "Availability"]];
-        for (const a of selected) rows.push([a.name, platformName(a.platform), timeframe, values[a.id]?.followers ?? a.followers, a.published, values[a.id]?.views, values[a.id]?.engagements, values[a.id]?.likes, values[a.id]?.comments, values[a.id]?.shares, values[a.id]?.fetchedAt, values[a.id]?.note || ""]);
+        const rows: (string | number | null | undefined)[][] = [["Account ID", "Account", "Platform", "Period", "Published in Creator Stack", ...columns.map((c) => c.label), "Metrics refreshed", "Availability"]];
+        for (const a of selected) rows.push([a.id, a.name, platformName(a.platform), timeframe, a.published, ...columns.map((c) => supportedFields(a, values[a.id]).includes(c.key) ? values[a.id]?.[c.key] : "Not supported"), values[a.id]?.fetchedAt, values[a.id]?.note || values[a.id]?.availability || (values[a.id] ? "Available" : "Unavailable")]);
         const escape = (value: string | number | null | undefined) => {
             let cell = value == null ? "Unavailable" : String(value);
             if (/^[=+@\-\t\r]/.test(cell)) cell = "'" + cell;
@@ -121,33 +129,32 @@ function ReportBody({ workspaceId, analytics = false }: { workspaceId: string; a
             <div><p className="mb-2 text-xs font-semibold uppercase tracking-widest text-primary">Your workspace, connected</p>
                 <h1 className="text-2xl font-bold tracking-tight">{analytics ? "Account analytics" : "Workspace overview"}</h1>
                 <p className={`mt-2 text-sm ${muted}`}>{analytics ? "Understand performance across your connected accounts." : "Your audience, publishing queue and conversations in one place."}</p></div>
-            <div className="flex flex-wrap gap-2"><button aria-label="Refresh report" disabled={refreshing} className={reportControl} onClick={() => setRevision((r) => r + 1)}><RefreshCw size={16} className={refreshing ? "animate-spin" : ""} /> Refresh</button>
+            <div className="flex flex-wrap gap-2"><button aria-label="Refresh report" disabled={refreshing} className={reportControl} onClick={() => { scope.refresh(); setRevision((r) => r + 1); }}><RefreshCw size={16} className={refreshing ? "animate-spin" : ""} /> Refresh</button>
                 <Link href="/user/create-post" className="btn inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-white"><Plus size={16} /> Create post</Link></div>
         </header>
+        <AccountScopePicker scope={scope} />
         <div className="flex flex-wrap items-center justify-between gap-3">
-            <div role="group" aria-label="Connected account" className="flex max-w-full gap-2 overflow-x-auto pb-1">
-                <button aria-pressed={!accountId} onClick={() => setAccountId("")} className={`${reportControl} shrink-0 ${!accountId ? "!border-primary !bg-primary/10 text-primary" : ""}`}><Layers size={17} /> All accounts</button>
-                {accounts.map((a) => <button key={a.id} aria-pressed={accountId === a.id} onClick={() => setAccountId(a.id)} className={`${reportControl} shrink-0 ${accountId === a.id ? "!border-primary !bg-primary/10 text-primary" : ""}`}><PlatformIcon platform={a.platform} /><span>{a.name}<span className={`ml-2 text-xs ${muted}`}>{platformName(a.platform)}</span></span></button>)}
-            </div>
+            <p className={`text-sm ${muted}`}>{scope.label} · Publishing activity in Creator Stack; audience metrics from the platform.</p>
             <Select aria-label="Reporting period" value={timeframe} onChange={(e) => setTimeframe(e.target.value)} className={reportControl}>{[7, 30, 90].map((n) => <option key={n} value={`${n}d`}>Last {n} days</option>)}</Select>
             {analytics && <button className={reportControl} onClick={exportReport} disabled={!report || !selected.length || selected.some((a) => values[a.id] === undefined)}><Download size={16} /> Export CSV</button>}
         </div>
         {error?.key === key && <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">{error.message} {report && "Showing the last successful report."} <button className="btn underline" onClick={() => setRevision((r) => r + 1)}>Retry</button></div>}
-        {!report && error?.key !== key && <div role="status" className="card py-20 text-center"><Spin /><p className={`mt-3 text-sm ${muted}`}>Loading your workspace…</p></div>}
+        {ready && !report && error?.key !== key && <div role="status" className="card py-20 text-center"><Spin /><p className={`mt-3 text-sm ${muted}`}>Loading your workspace…</p></div>}
         {report && !accounts.length && <div className="card space-y-3 p-12 text-center"><Users className="mx-auto text-primary" size={36} /><h2 className="text-xl font-semibold">Connect your first account</h2><p className={muted}>Your audience and publishing activity will appear here.</p><Link href="/user/connected-accounts" className={`${reportControl} mt-3 text-primary`}>Connect accounts</Link></div>}
         {report && !!accounts.length && <>
+            {onlyPersonal && <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm dark:border-zinc-700 dark:bg-zinc-900">This is a personal Facebook profile. Your Creator Stack publishing activity is available below; audience and engagement insights are not provided for this account type.</div>}
             <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
-                <MetricCard label="Followers" value={number(audience.length ? audience.reduce((a, b) => a + b, 0) : null)} hint={`${audience.length} of ${selected.length} accounts · latest available`} icon={Users} />
-                <MetricCard label={analytics ? "Content views" : "Published"} value={number(analytics ? views.total : sum("published"))} hint={analytics ? coverage(views.count) : `Account publications · last ${timeframe.replace("d", " days")}`} icon={analytics ? BarChart3 : CheckCircle2} />
-                <MetricCard label={analytics ? "Interactions" : "Scheduled"} value={number(analytics ? engagements.total : sum("scheduled"))} hint={analytics ? coverage(engagements.count) : "Account destinations in your queue"} icon={analytics ? Heart : CalendarDays} />
-                <MetricCard label={analytics ? "Post likes" : "Unread messages"} value={number(analytics ? likes.total : sum("unreadMessages"))} hint={analytics ? coverage(likes.count) : "Messages received in Creator Stack"} icon={analytics ? Heart : MessageSquare} />
+                <MetricCard label="Followers" value={number(audience.length ? audience.reduce((a, b) => a + b, 0) : null)} hint={onlyPersonal ? "Not available for personal profiles" : `${audience.length} of ${selected.length} accounts reporting current followers`} icon={Users} />
+                <MetricCard label={analytics ? "Content views" : "Published"} value={analytics ? metricValue(views.total) : number(sum("published"))} hint={analytics ? coverage(views.count) : `Account publications · last ${timeframe.replace("d", " days")}`} icon={analytics ? BarChart3 : CheckCircle2} />
+                <MetricCard label={analytics ? "Interactions" : "Scheduled"} value={analytics ? metricValue(engagements.total) : number(sum("scheduled"))} hint={analytics ? coverage(engagements.count) : "Account destinations in your queue"} icon={analytics ? Heart : CalendarDays} />
+                <MetricCard label={analytics ? "Post likes / reactions" : "Unread messages"} value={analytics ? metricValue(likes.total) : number(sum("unreadMessages"))} hint={analytics ? coverage(likes.count) : "Messages received in Creator Stack"} icon={analytics ? Heart : MessageSquare} />
             </div>
             {!analytics && <div className="grid gap-4 lg:grid-cols-3">
-                <section className="card p-5 dark:bg-[#1A1D21]"><h2 className="font-semibold">Audience engagement</h2><dl className="mt-4 grid grid-cols-3 gap-3 text-sm">{[{ label: "Content views", value: views.total }, { label: "Post likes", value: likes.total }, { label: "Page likes", value: pageLikes.total }].map(({ label, value }) => <div key={label}><dt className={muted}>{label}</dt><dd className="mt-2 text-xl font-semibold">{number(value)}</dd></div>)}</dl><p className={`mt-4 text-xs ${muted}`}>Available platform metrics. Page likes are lifetime totals.</p></section>
+                <section className="card p-5 dark:bg-[#1A1D21]"><h2 className="font-semibold">Audience engagement</h2><dl className="mt-4 grid grid-cols-3 gap-3 text-sm">{[{ label: "Content views", value: views.total }, { label: "Post likes / reactions", value: likes.total }, ...(selected.some((a) => a.platform === "facebook" && !a.personal) ? [{ label: "Page likes", value: pageLikes.total }] : [{ label: "Interactions", value: engagements.total }])].map(({ label, value }) => <div key={label}><dt className={muted}>{label}</dt><dd className="mt-2 text-xl font-semibold">{number(value)}</dd></div>)}</dl><p className={`mt-4 text-xs ${muted}`}>Available platform metrics. Page likes are lifetime totals.</p></section>
                 <Link href="/user/inbox" className="card p-5 dark:bg-[#1A1D21]"><MessageSquare size={20} className="text-primary" /><h2 className="mt-3 font-semibold">Keep the conversation going</h2><p className={`mt-2 text-sm ${muted}`}>{sum("unreadMessages")} unread messages across {selected.reduce((n, a) => n + a.conversations, 0)} synced conversations.</p><span className="mt-3 inline-block text-sm font-semibold text-primary">Open inbox</span></Link>
-                <Link href="/user/notifications" className="card p-5 dark:bg-[#1A1D21]"><Bell size={20} className="text-primary" /><h2 className="mt-3 font-semibold">Activity & alerts</h2><p className={`mt-2 text-sm ${muted}`}>{report.unreadNotifications} unread {accountId ? "account" : "workspace"} alerts. {sum("failed")} account publications need attention.</p><span className="mt-3 inline-block text-sm font-semibold text-primary">View notifications</span></Link>
+                <Link href="/user/notifications" className="card p-5 dark:bg-[#1A1D21]"><Bell size={20} className="text-primary" /><h2 className="mt-3 font-semibold">Activity & alerts</h2><p className={`mt-2 text-sm ${muted}`}>{report.unreadNotifications} unread {accountId || platform ? "selected account" : "workspace"} alerts. {sum("failed")} account publications need attention.</p><span className="mt-3 inline-block text-sm font-semibold text-primary">View notifications</span></Link>
             </div>}
-            {analytics && <section className="card overflow-hidden dark:bg-[#1A1D21]"><div className="p-6"><h2 className="text-lg font-semibold">Engagement breakdown</h2><p className={`mt-1 text-sm ${muted}`}>Reported interactions for your selected period. Page likes are lifetime totals.</p></div><div className="overflow-x-auto"><table className="w-full min-w-[640px] text-left text-sm"><thead className={`bg-slate-50 dark:bg-zinc-800 ${muted}`}><tr>{["Account", "Post likes", "Comments / replies", "Shares / reposts", "Page likes"].map((h) => <th key={h} className="px-6 py-3 font-medium">{h}</th>)}</tr></thead><tbody>{selected.map((a) => <tr key={a.id} className="border-t border-slate-100 dark:border-zinc-800"><th className="px-6 py-4 font-medium">{a.name}</th>{(["likes", "comments", "shares", "pageLikes"] as const).map((field) => <td key={field} className="px-6 py-4 tabular-nums">{number(values[a.id]?.[field])}</td>)}</tr>)}</tbody></table></div></section>}
+            {analytics && <EngagementBreakdown accounts={selected} values={values} />}
             <div className="grid gap-6 lg:grid-cols-3">
                 <section className="card p-6 lg:col-span-2 dark:bg-[#1A1D21]">
                     <div className="flex items-start justify-between gap-3"><div><h2 className="text-lg font-semibold">Publishing activity</h2><p className={`mt-1 text-sm ${muted}`}>Successful account publications by day · UTC</p></div><span className="rounded-lg bg-primary/10 px-3 py-1.5 text-sm font-semibold text-primary">{sum("published")} published</span></div>
@@ -158,12 +165,12 @@ function ReportBody({ workspaceId, analytics = false }: { workspaceId: string; a
                 <section className="card p-6 dark:bg-[#1A1D21]"><div className="flex items-center justify-between"><h2 className="text-lg font-semibold">Upcoming schedule</h2><Link href="/user/calendar" className="text-sm font-semibold text-primary">Calendar</Link></div><PostList posts={report.upcoming} empty="Your queue is clear. Schedule a post to plan your next publication." /></section>
             </div>
             <section className="card overflow-hidden dark:bg-[#1A1D21]"><div className="flex flex-wrap items-center justify-between gap-2 p-6"><div><h2 className="text-lg font-semibold">{analytics ? "Account performance" : "Connected accounts"}</h2><p className={`mt-1 text-sm ${muted}`}>Metrics are reported by each platform; unavailable values are shown as —.</p></div><Link href="/user/connected-accounts" className="text-sm font-semibold text-primary">Manage connections</Link></div>
-                <div className="overflow-x-auto"><table className="w-full min-w-[700px] text-left text-sm"><thead className={`bg-slate-50 dark:bg-zinc-800 ${muted}`}><tr>{["Account", "Connection", "Followers", "Published", analytics ? "Views" : "Scheduled", analytics ? "Interactions" : "Unread messages"].map((h) => <th key={h} className="px-6 py-3 font-medium">{h}</th>)}</tr></thead><tbody className="divide-y divide-slate-100 dark:divide-zinc-800">{selected.map((a) => <tr key={a.id}><td className="max-w-64 px-6 py-4"><div className="flex items-center gap-3"><span className="rounded-xl bg-primary/10 p-2.5 text-primary"><PlatformIcon platform={a.platform} /></span><div className="min-w-0"><p className="truncate font-semibold">{a.name}</p><p className={`text-xs ${muted}`}>{platformName(a.platform)}{a.personal ? " · Personal profile" : ""}</p></div></div></td><td className="px-6 py-4"><span className={`rounded-lg px-2 py-1 text-xs ${a.status === "active" ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400" : "bg-amber-500/10 text-amber-700 dark:text-amber-300"}`}>{a.status === "active" ? "Connected" : "Reconnect needed"}</span></td><td className="px-6 py-4 tabular-nums">{number(values[a.id]?.followers ?? a.followers)}</td><td className="px-6 py-4 tabular-nums">{a.published}</td><td className="px-6 py-4 tabular-nums">{analytics ? number(values[a.id]?.views) : a.scheduled}</td><td className="px-6 py-4 tabular-nums">{analytics ? number(values[a.id]?.engagements) : a.unreadMessages}</td></tr>)}</tbody></table></div>
-                <div className={`space-y-2 border-t border-slate-100 px-6 py-4 text-xs dark:border-zinc-800 ${muted}`}>{selected.map((a) => <p key={a.id}>{values[a.id] === undefined ? `${a.name}: loading platform metrics…` : values[a.id] === null ? `${a.name}: could not load platform metrics. Refresh to retry.` : values[a.id]?.note ? `${a.name}: ${values[a.id]?.note}` : `${a.name}: platform metrics refreshed.`}</p>)}</div>
+                <div className="overflow-x-auto"><table className="w-full min-w-[700px] text-left text-sm"><thead className={`bg-slate-50 dark:bg-zinc-800 ${muted}`}><tr>{["Account", "Connection", "Followers", "Published", analytics ? "Views" : "Scheduled", analytics ? "Interactions" : "Unread messages"].map((h) => <th key={h} className="px-6 py-3 font-medium">{h}</th>)}</tr></thead><tbody className="divide-y divide-slate-100 dark:divide-zinc-800">{selected.map((a) => <tr key={a.id}><td className="max-w-64 px-6 py-4"><div className="flex items-center gap-3"><span className="rounded-xl bg-primary/10 p-2.5 text-primary"><PlatformIcon platform={a.platform} /></span><div className="min-w-0"><p className="truncate font-semibold">{a.name}</p><p className={`text-xs ${muted}`}>{platformName(a.platform)}{a.personal ? " · Personal profile" : ""}</p></div></div></td><td className="px-6 py-4"><span className={`rounded-lg px-2 py-1 text-xs ${a.status === "active" ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400" : "bg-amber-500/10 text-amber-700 dark:text-amber-300"}`}>{a.status === "active" ? "Connected" : "Reconnect needed"}</span></td><td className="px-6 py-4 tabular-nums">{number(values[a.id]?.followers)}</td><td className="px-6 py-4 tabular-nums">{a.published}</td><td className="px-6 py-4 tabular-nums">{analytics ? number(values[a.id]?.views) : a.scheduled}</td><td className="px-6 py-4 tabular-nums">{analytics ? number(values[a.id]?.engagements) : a.unreadMessages}</td></tr>)}</tbody></table></div>
+                <div className={`space-y-2 border-t border-slate-100 px-6 py-4 text-xs dark:border-zinc-800 ${muted}`}>{selected.map((a) => <p key={a.id}>{values[a.id] === undefined ? `${a.name}: loading platform metrics…` : values[a.id] === null ? `${a.name}: could not load platform metrics. Refresh to retry.` : values[a.id]?.note ? `${a.name}: ${values[a.id]?.note}` : `${a.name}: updated ${values[a.id]?.fetchedAt ? new Date(values[a.id]!.fetchedAt!).toLocaleString() : "just now"}.`}</p>)}</div>
             </section>
             <div className="grid gap-6 lg:grid-cols-2"><section className="card p-6 dark:bg-[#1A1D21]"><div className="flex items-center justify-between"><h2 className="text-lg font-semibold">Recent content</h2><Link href="/user/posts" className="text-sm font-semibold text-primary">All posts</Link></div><PostList posts={report.recent} empty="Your workspace content will appear here when you create a post." /></section>
                 <section className="card p-6 dark:bg-[#1A1D21]"><h2 className="text-lg font-semibold">Recent activity</h2>{report.activity.length ? <ul className="mt-3 divide-y divide-slate-100 dark:divide-zinc-800">{report.activity.map((a) => <li key={a._id} className="py-3"><p className="text-sm font-medium">{a.title}</p><p className={`mt-1 line-clamp-2 text-sm ${muted}`}>{a.message}</p><time className={`mt-1 block text-xs ${muted}`}>{new Date(a.createdAt).toLocaleString()}</time></li>)}</ul> : <p className={`py-8 text-sm ${muted}`}>No recent activity for these accounts.</p>}</section></div>
-            <p className={`text-xs ${muted}`}>Workspace updated {new Date(report.generatedAt).toLocaleTimeString()}. Platform metrics are cached for five minutes. Followers may use the last saved account count. Counts across accounts can include the same audience or post.</p>
+            <p className={`text-xs ${muted}`}>Workspace updated {new Date(report.generatedAt).toLocaleTimeString()}. Platform metrics are cached for five minutes. Unavailable metrics are never counted as zero. Counts across accounts can include the same audience or post.</p>
         </>}
     </div>;
 }
