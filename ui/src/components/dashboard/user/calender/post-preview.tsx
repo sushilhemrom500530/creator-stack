@@ -21,6 +21,12 @@ export default function PostPreview({ id, accountId, platform, entry, onClose }:
         return () => { active = false; };
     }, [id, attempt]);
     const scoped = Boolean(accountId || platform);
+    const targets = (post?.targets || []).filter((t) => {
+        const id = typeof t.accountId === "object" ? t.accountId?._id : t.accountId;
+        return (!platform || t.platform === platform) && (!accountId || id === accountId) && (!scoped || !entry || entry.accountIds.includes(id || ""));
+    });
+    const media = [...new Set(targets.flatMap((t) => t.mediaOverrides?.length ? t.mediaOverrides : post?.mediaUrls || []))];
+    const content = scoped && targets.length === 1 ? targets[0].platformContent || post?.baseContent : post?.baseContent;
 
     return (
         <Modal open title="Post details" onCancel={onClose} footer={null} width={560}>
@@ -29,20 +35,19 @@ export default function PostPreview({ id, accountId, platform, entry, onClose }:
                 : <div className="space-y-4">
                     <div className="flex gap-2 items-center flex-wrap">
                         {scoped && entry && <span className={`rounded-md px-2 py-1 text-xs font-semibold ${statuses[entry.status].color}`}>Selected targets: {statuses[entry.status].label} · {new Date(entry.calendarAt).toLocaleString()}</span>}
-                        {scoped && <span className="text-xs text-slate-500">Overall post:</span>}
-                        <span className={`rounded-md px-2 py-1 text-xs font-semibold ${statuses[post.status].color}`}>{statuses[post.status].label}</span>
+                        {!scoped && <span className={`rounded-md px-2 py-1 text-xs font-semibold ${statuses[post.status].color}`}>{statuses[post.status].label}</span>}
                         {post.userId?.name && <span className="text-sm">{post.userId.name}</span>}
                     </div>
-                    <p className="whitespace-pre-wrap break-words max-h-56 overflow-y-auto">{post.baseContent}</p>
+                    <p className="whitespace-pre-wrap break-words max-h-56 overflow-y-auto">{content}</p>
                     <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-xs">
-                        {([["Created", post.createdAt], ["Scheduled", post.scheduledAt], ["Published", post.publishedAt]] as const).map(([label, at]) => at && (
+                        {([["Created", post.createdAt], ["Scheduled", scoped ? entry?.status === "scheduled" ? entry.calendarAt : null : post.scheduledAt], ["Published", scoped ? entry?.status === "published" ? entry.calendarAt : null : post.publishedAt]] as const).map(([label, at]) => at && (
                             <div key={label} className="contents"><dt>{label}</dt><dd><time dateTime={at}>{new Date(at).toLocaleString()}</time></dd></div>
                         ))}
                     </dl>
-                    {post.mediaUrls?.length > 0 && <div className="flex flex-wrap gap-3">{post.mediaUrls.map((url, i) => isValidHttpUrl(url) &&
+                    {media.length > 0 && <div className="flex flex-wrap gap-3">{media.map((url, i) => isValidHttpUrl(url) &&
                         <a key={i} href={url} target="_blank" rel="noopener noreferrer" className="text-primary underline">Attachment {i + 1}</a>)}</div>}
                     <ul className="divide-y divide-slate-200 dark:divide-zinc-800">
-                        {post.targets.map((t, index) => (
+                        {targets.map((t, index) => (
                             <li key={index} className="py-2 text-sm">
                                 {scoped && (!platform || t.platform === platform) && (!accountId || (typeof t.accountId === "object" ? t.accountId?._id : t.accountId) === accountId) && <p className="text-xs font-semibold text-primary">Selected target</p>}
                                 <div className="flex justify-between gap-3">
@@ -55,7 +60,7 @@ export default function PostPreview({ id, accountId, platform, entry, onClose }:
                             </li>
                         ))}
                     </ul>
-                    {post.targets.some((t) => t.status === "awaiting_share") && <Link className="text-primary font-semibold" href={`/user/posts?share=${post._id}`}>Finish sharing on Facebook</Link>}
+                    {targets.some((t) => t.status === "awaiting_share") && <Link className="text-primary font-semibold" href={`/user/posts?share=${post._id}`}>Finish sharing on Facebook</Link>}
                 </div>}
         </Modal>
     );

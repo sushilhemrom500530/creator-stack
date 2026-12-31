@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { RefreshCw } from "lucide-react";
 import { socialAccountsApi } from "@/lib/api";
@@ -30,19 +30,33 @@ export function useAccountScope(workspaceId: string) {
     const [error, setError] = useState("");
     const [notice, setNotice] = useState("");
     const [revision, setRevision] = useState(0);
+    const currentSelection = useRef<Selection>(empty);
+    const currentAccounts = useRef<ConnectedAccount[] | null>(null);
     const refresh = useCallback(() => setRevision((r) => r + 1), []);
     const persist = useCallback((value: Selection) => {
+        currentSelection.current = value;
         setSelection(value);
         try { localStorage.setItem(storageKey, JSON.stringify(value)); } catch { /* Selection still works without storage. */ }
         window.dispatchEvent(new CustomEvent(eventName, { detail: storageKey }));
     }, [storageKey]);
 
+    const reconcile = useCallback((value: Selection, rows: ConnectedAccount[] | null) => {
+        const account = rows?.find((a) => a._id === value.accountId);
+        if (rows && ((value.accountId && !account) || (value.platform && !rows.some((a) => a.platform === value.platform)) || (account && value.platform && account.platform !== value.platform))) {
+            setNotice("Your previous account selection is no longer available. Showing all workspace accounts.");
+            persist(empty);
+        } else {
+            currentSelection.current = value;
+            setSelection(value);
+        }
+    }, [persist]);
+
     useEffect(() => {
         const read = () => {
             try {
                 const value = JSON.parse(localStorage.getItem(storageKey) || "null");
-                setSelection(value && typeof value.platform === "string" && typeof value.accountId === "string" ? value : empty);
-            } catch { setSelection(empty); }
+                reconcile(value && typeof value.platform === "string" && typeof value.accountId === "string" ? value : empty, currentAccounts.current);
+            } catch { reconcile(empty, currentAccounts.current); }
         };
         read();
         const storage = (event: StorageEvent) => { if (event.key === storageKey || event.key === null) read(); };
@@ -50,7 +64,7 @@ export function useAccountScope(workspaceId: string) {
         window.addEventListener("storage", storage);
         window.addEventListener(eventName, changed);
         return () => { window.removeEventListener("storage", storage); window.removeEventListener(eventName, changed); };
-    }, [storageKey]);
+    }, [storageKey, reconcile]);
 
     useEffect(() => {
         let active = true, pending = false;
@@ -59,7 +73,11 @@ export function useAccountScope(workspaceId: string) {
             pending = true;
             try {
                 const rows: ConnectedAccount[] = await socialAccountsApi.getAccounts(workspaceId);
-                if (active) { setAccounts(rows); setReady(true); setError(""); }
+                if (active) {
+                    currentAccounts.current = rows;
+                    reconcile(currentSelection.current, rows);
+                    setAccounts(rows); setReady(true); setError("");
+                }
             } catch (err) { if (active) setError(err instanceof Error ? err.message : "Could not load connected accounts."); }
             finally { pending = false; }
         }
@@ -69,16 +87,10 @@ export function useAccountScope(workspaceId: string) {
         window.addEventListener("focus", visible);
         document.addEventListener("visibilitychange", visible);
         return () => { active = false; clearInterval(timer); window.removeEventListener("focus", visible); document.removeEventListener("visibilitychange", visible); };
-    }, [workspaceId, revision]);
+    }, [workspaceId, revision, reconcile]);
 
     const selectedAccount = accounts.find((a) => a._id === selection.accountId);
     const invalid = ready && ((!!selection.accountId && !selectedAccount) || (!!selection.platform && !accounts.some((a) => a.platform === selection.platform)) || (!!selectedAccount && !!selection.platform && selectedAccount.platform !== selection.platform));
-    useEffect(() => {
-        if (!invalid) return;
-        setNotice("Your previous account selection is no longer available. Showing all workspace accounts.");
-        persist(empty);
-    }, [invalid, persist]);
-
     const change = (value: Selection) => { setNotice(""); persist(value); };
     return {
         ...selection, accounts, selectedAccount, ready: ready && !invalid, error, notice, refresh,
@@ -106,7 +118,7 @@ export default function AccountScopePicker({ scope }: { scope: AccountScope }) {
             <label className="flex min-w-0 flex-1 flex-wrap items-center gap-3 text-sm font-medium">Connected account
                 <Select aria-label="Connected account" disabled={!scope.ready} value={scope.accountId} onChange={(event) => scope.setAccountId(event.target.value)} className="min-w-0 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 sm:w-auto sm:min-w-64 dark:border-zinc-700 dark:bg-zinc-900">
                     <option value="">{scope.platform ? `All ${platformName(scope.platform)} accounts` : "All workspace accounts"}</option>
-                    {scope.platforms.filter((p) => !scope.platform || p === scope.platform).map((p) => <optgroup key={p} label={platformName(p)}>{visible.filter((a) => a.platform === p).map((a) => <option key={a._id} value={a._id}>{a.accountName}{a.username ? ` (@${a.username})` : ` · ${a._id.slice(-6)}`} · {accountType(a)}{a.status !== "active" ? " · Reconnect needed" : ""}</option>)}</optgroup>)}
+                    {scope.platforms.filter((p) => !scope.platform || p === scope.platform).map((p) => <optgroup key={p} label={platformName(p)}>{visible.filter((a) => a.platform === p).map((a) => <option key={a._id} value={a._id}>{a.accountName}{a.username ? ` (@${a.username})` : visible.some((other) => other._id !== a._id && other.platform === a.platform && other.accountName === a.accountName) ? ` · ${a._id.slice(-6)}` : ""} · {accountType(a)}{a.status !== "active" ? " · Reconnect needed" : ""}</option>)}</optgroup>)}
                 </Select>
             </label>
             <button type="button" aria-label="Refresh connected accounts" onClick={scope.refresh} className="btn rounded-lg border border-slate-200 p-2.5 dark:border-zinc-700"><RefreshCw size={16} /></button>

@@ -32,6 +32,24 @@ describe('media library persistence and deletion', () => {
   afterAll(async () => { await f?.close(); });
   const add = (mimeType = 'image/png', originalName = 'Campaign [final].png') => media.create({ workspaceId: f.workspaceId, userId: f.ownerId, provider: 'cloudinary', publicId: 'test-asset', url: 'https://example.invalid/asset', secureUrl: 'https://example.invalid/asset', fileName: originalName, originalName, mimeType, resourceType: 'image', size: 1024 });
 
+  it('scopes category totals to connected accounts and deduplicates media shared by multiple accounts', async () => {
+    const second = new Types.ObjectId(), instagram = new Types.ObjectId();
+    for (const [id, platform] of [[second, 'facebook'], [instagram, 'instagram']] as const) await f.models.SocialAccount.create({ _id: id, workspaceId: f.workspaceId, userId: f.ownerId, platform, platformAccountId: id.toString(), accountName: 'Page', accessTokenEncrypted: 'test' });
+    const shared = await add();
+    await media.create({ ...shared.toObject(), _id: new Types.ObjectId(), publicId: 'other', url: 'https://example.invalid/instagram', secureUrl: 'https://example.invalid/instagram' });
+    await f.models.Post.create({ workspaceId: f.workspaceId, userId: f.ownerId, baseContent: 'Shared media', mediaUrls: [shared.url], targets: [
+      { accountId: f.accountId, platform: 'facebook', status: 'pending' },
+      { accountId: second, platform: 'facebook', status: 'pending' },
+      { accountId: instagram, platform: 'instagram', status: 'pending', mediaOverrides: ['https://example.invalid/instagram'] },
+    ] });
+    const args = [f.workspaceId.toString(), f.ownerId.toString()] as const;
+    expect((await service.findAll(...args, { platform: 'facebook' })).data.map((row) => row.url)).toEqual([shared.url]);
+    expect(await service.summary(...args, undefined, 'facebook')).toMatchObject({ total: 1, bytes: 1024 });
+    await expect(service.findAll(...args, { platform: 'facebook', accountId: instagram.toString() })).rejects.toThrow('not found');
+    await f.models.SocialAccount.updateMany({ platform: 'facebook' }, { isDeleted: true });
+    expect((await service.findAll(...args, { platform: 'facebook' })).meta.total).toBe(0);
+  });
+
   it('makes composer uploads immediately available in the workspace gallery', async () => {
     storage.upload.mockResolvedValue({ publicId: 'stored-photo', url: 'https://example.invalid/photo.png', secureUrl: 'https://example.invalid/photo.png', resourceType: 'image', bytes: 4 });
     const uploaded = await service.uploadFile({ originalname: 'Composer photo.png', mimetype: 'image/png', size: 4, buffer: Buffer.from('test') } as Express.Multer.File, f.workspaceId.toString(), f.ownerId.toString());

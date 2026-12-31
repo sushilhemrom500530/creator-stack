@@ -23,6 +23,14 @@ describe('FacebookClient', () => {
     (global as any).fetch = fetchMock;
   });
 
+  it('retains Page views when the separate like-reaction metric is denied', async () => {
+    fetchMock.mockImplementation(async (input: string) => new URL(input).searchParams.get('metric') === 'page_actions_post_reactions_like_total'
+      ? jsonResponse({ error: { code: 100, message: 'Metric unavailable' } }, false, 400)
+      : jsonResponse({ data: [{ name: 'page_media_view', values: [{ value: 42 }] }] }));
+    expect(await client.getPageInsights('PAGE', 'TOKEN', 100, 200)).toEqual({ data: [{ name: 'page_media_view', values: [{ value: 42 }] }] });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it('sends the token with an appsecret_proof and a JSON body when publishing to the feed', async () => {
     fetchMock.mockResolvedValue(jsonResponse({ id: '123_456' }));
 

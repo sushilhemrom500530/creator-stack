@@ -33,7 +33,7 @@ function WorkspaceCalendar({ workspaceId }: { workspaceId: string }) {
     const [anchor, setAnchor] = useState(() => new Date());
     const [view, setView] = useState<CalendarView>("month");
     const scope = useAccountScope(workspaceId);
-    const { accountId, platform, accounts, ready: accountsReady } = scope;
+    const { accountId, platform, ready: accountsReady } = scope;
     const [status, setStatus] = useState("");
     const [author, setAuthor] = useState({ id: "", label: "" });
     const [selectedDay, setSelectedDay] = useState<Date | null>(null);
@@ -46,7 +46,11 @@ function WorkspaceCalendar({ workspaceId }: { workspaceId: string }) {
     const from = start.toISOString();
     const until = end.toISOString();
     const key = JSON.stringify([workspaceId, from, until, accountId, platform]);
-    useEffect(() => { setSelectedDay(null); setSelectedPost(""); }, [accountId, platform]);
+    const selectionKey = `${platform}:${accountId}`;
+    const [previousSelection, setPreviousSelection] = useState(selectionKey);
+    if (previousSelection !== selectionKey) {
+        setPreviousSelection(selectionKey); setSelectedDay(null); setSelectedPost("");
+    }
     useEffect(() => {
         if (!accountsReady) return;
         const controller = new AbortController();
@@ -86,13 +90,11 @@ function WorkspaceCalendar({ workspaceId }: { workspaceId: string }) {
 
     const { byDay, authors, availableStatuses, count, totals } = useMemo(() => {
         const byDay = new Map<string, CalendarEntry[]>();
-        const platforms = new Set<string>();
         const authors = new Map<string, string>();
         const availableStatuses = new Set<CalendarEntry["status"]>();
         let count = 0;
         const totals = { scheduled: 0, published: 0, attention: 0 };
         for (const p of snapshot?.key === key ? snapshot.entries : []) {
-            p.platforms.forEach((name) => platforms.add(name));
             availableStatuses.add(p.status);
             if (p.userId?.name) authors.set(p.userId._id, p.userId.name);
             if (status && status !== p.status) continue;
@@ -107,12 +109,10 @@ function WorkspaceCalendar({ workspaceId }: { workspaceId: string }) {
             count++;
         }
         // Keep an active filter visible when navigating to a period without matches.
-        if (platform) platforms.add(platform);
         if (status) availableStatuses.add(status as CalendarEntry["status"]);
         if (author.id && author.id !== "me") authors.set(author.id, author.label);
-        accounts.forEach((a) => platforms.add(a.platform));
-        return { byDay, platforms: [...platforms].sort(), authors: [...authors].sort((a,b) => a[1].localeCompare(b[1])), availableStatuses, count, totals };
-    }, [snapshot, key, platform, status, author, accountId, accounts]);
+        return { byDay, authors: [...authors].sort((a,b) => a[1].localeCompare(b[1])), availableStatuses, count, totals };
+    }, [snapshot, key, status, author]);
 
     const today = dayKey(new Date());
     const title = view === "week"

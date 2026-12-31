@@ -10,6 +10,72 @@ const accounts = [
     { id: instagramId, platform: 'instagram', name: 'Studio Instagram', followers: 789, status: 'active', personal: false, published: 1, scheduled: 1, drafts: 0, failed: 0, unreadMessages: 0, conversations: 0 },
 ];
 
+test('platform categories and account selection persist across all four pages', async ({ page }) => {
+    await page.goto('/user/dashboard');
+    await expect(page.getByRole('heading', { name: 'Workspace overview' })).toBeVisible();
+    const category = page.waitForRequest(r => r.url().includes('/analytics/workspace-report?') && new URL(r.url()).searchParams.get('platform') === 'instagram');
+    await page.getByRole('group', { name: 'Platform category' }).getByRole('button', { name: /Instagram/ }).click();
+    await category;
+    await expect(page.getByLabel('Connected account', { exact: true }).locator(`option[value="${facebookId}"]`)).toHaveCount(0);
+    await page.getByLabel('Connected account', { exact: true }).selectOption(instagramId);
+    for (const path of ['calendar', 'analytics', 'media-library']) {
+        const endpoint = path === 'calendar' ? '/posts/calendar?' : path === 'analytics' ? '/analytics/workspace-report?' : '/uploads/gallery?';
+        const request = page.waitForRequest(r => r.url().includes(endpoint) && new URL(r.url()).searchParams.get('accountId') === instagramId && new URL(r.url()).searchParams.get('platform') === 'instagram');
+        await page.goto('/user/' + path);
+        await request;
+        await expect(page.getByLabel('Connected account', { exact: true })).toHaveValue(instagramId);
+    }
+});
+
+test('account types control analytics columns and missing followers remain unavailable', async ({ page }) => {
+    const personalId = '666666666666666666666666';
+    const personal = { id: personalId, _id: personalId, name: 'Personal profile', accountName: 'Personal profile', platform: 'facebook', status: 'active', metadata: { connectionType: 'profile' }, personal: true, followers: 0, published: 0, scheduled: 0, drafts: 0, failed: 0, unreadMessages: 0, conversations: 0 };
+    await page.route('**/social-accounts?**', route => route.fulfill({ json: { data: [...accounts.map(a => ({ ...a, _id: a.id, accountName: a.name })), personal] } }));
+    await page.route('**/analytics/workspace-report?**', route => route.fulfill({ json: { data: { accounts: [...accounts, personal], generatedAt: now.toISOString(), timeline: [], recent: [], upcoming: [], activity: [], unreadNotifications: 0 } } }));
+    await page.route('**/analytics/account-metrics?**', route => {
+        const id = new URL(route.request().url()).searchParams.get('accountId');
+        return route.fulfill({ json: { data: { followers: null, pageLikes: null, views: 42, likes: 0, comments: 2, shares: 1, engagements: 3, reach: 31, note: 'Some metrics unavailable', fetchedAt: now.toISOString(), supportedMetrics: id === personalId ? [] : id === facebookId ? ['followers', 'views', 'likes', 'engagements', 'pageLikes'] : ['followers', 'views', 'likes', 'comments', 'shares', 'engagements', 'reach'] } } });
+    });
+    await page.goto('/user/analytics');
+    await page.getByLabel('Connected account', { exact: true }).selectOption(instagramId);
+    const breakdown = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Engagement breakdown' }) });
+    await expect(breakdown.getByRole('columnheader', { name: /Accounts reached/ })).toBeVisible();
+    await expect(breakdown.getByRole('columnheader', { name: /Page likes/ })).toHaveCount(0);
+    await expect(page.getByText('789', { exact: true })).toHaveCount(0);
+    await page.getByLabel('Connected account', { exact: true }).selectOption(personalId);
+    await expect(page.getByText(/This is a personal Facebook profile/)).toBeVisible();
+    await expect(breakdown.getByRole('table')).toHaveCount(0);
+});
+
+test('removed accounts recover to all accounts and refresh the selector', async ({ page }) => {
+    await page.goto('/user/calendar');
+    await page.getByLabel('Connected account', { exact: true }).selectOption(instagramId);
+    await page.route('**/social-accounts?**', route => route.fulfill({ json: { data: [{ ...accounts[0], _id: facebookId, accountName: accounts[0].name }] } }));
+    await page.getByRole('button', { name: 'Refresh connected accounts' }).click();
+    await expect(page.getByLabel('Connected account', { exact: true })).toHaveValue('');
+    await expect(page.getByText(/previous account selection is no longer available/)).toBeVisible();
+    await expect(page.getByLabel('Connected account', { exact: true }).locator(`option[value="${instagramId}"]`)).toHaveCount(0);
+});
+
+test('calendar preview uses only the selected account copy, media and target status', async ({ page }) => {
+    await page.route('**/posts/scheduled-1', route => route.fulfill({ json: { data: {
+        _id: 'scheduled-1', baseContent: 'Shared copy', status: 'partially_published', createdAt: date,
+        mediaUrls: ['https://example.invalid/shared.jpg'], targets: [
+            { accountId: facebookId, platform: 'facebook', status: 'pending', platformContent: 'Selected Page copy', mediaOverrides: ['https://example.invalid/page.jpg'] },
+            { accountId: instagramId, platform: 'instagram', status: 'published', platformContent: 'Other account copy', externalPostUrl: 'https://example.invalid/other-post' },
+        ],
+    } } }));
+    await page.goto('/user/calendar');
+    await page.getByLabel('Connected account', { exact: true }).selectOption(facebookId);
+    await page.getByRole('button', { name: /Launch day announcement/ }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByText('Selected Page copy', { exact: true }).first()).toBeVisible();
+    await expect(dialog.getByText('Other account copy', { exact: true })).toHaveCount(0);
+    await expect(dialog.getByText('Shared copy', { exact: true })).toHaveCount(0);
+    await expect(dialog.getByRole('link', { name: 'Attachment 1' })).toHaveAttribute('href', 'https://example.invalid/page.jpg');
+    await expect(dialog.getByRole('link', { name: 'View published post' })).toHaveCount(0);
+});
+
 test.beforeEach(async ({ page }) => {
     await page.addInitScript(({ workspaceId }) => {
         localStorage.setItem('token', 'browser-test-token');
@@ -22,7 +88,7 @@ test.beforeEach(async ({ page }) => {
         const json = (data: unknown) => route.fulfill({ json: { success: true, data } });
         if (path.endsWith('/analytics/workspace-report')) {
             const id = url.searchParams.get('accountId');
-            const selected = accounts.filter((a) => !id || a.id === id);
+            const selected = accounts.filter((a) => (!id || a.id === id) && (!url.searchParams.get('platform') || a.platform === url.searchParams.get('platform')));
             const count = selected.reduce((n, a) => n + a.published, 0);
             return json({ accounts, timeframe: url.searchParams.get('timeframe'), generatedAt: now.toISOString(), start: now.toISOString(), end: now.toISOString(),
                 timeline: [{ date: '2026-12-01', published: count }, { date: '2026-12-02', published: 0 }], unreadNotifications: 2,
@@ -48,7 +114,7 @@ test('dashboard switches account content, analytics exports, layouts fit mobile'
     await page.goto('/user/dashboard');
     await expect(page.getByRole('heading', { name: 'Workspace overview' })).toBeVisible();
     await expect(page.getByText('Our next chapter starts here')).toBeVisible();
-    await page.getByRole('button', { name: /Studio Instagram/ }).click();
+    await page.getByLabel('Connected account', { exact: true }).selectOption(instagramId);
     await expect(page.getByText('Instagram studio launch')).toBeVisible();
     await expect(page.getByText('Our next chapter starts here')).toHaveCount(0);
     await page.screenshot({ path: '.tmp/workspace-browser/dashboard-desktop.png', fullPage: true });
@@ -93,10 +159,10 @@ test('reports hide previous account data on failure and recover without losing f
         }
         return route.fallback();
     });
-    await page.getByRole('button', { name: /Studio Instagram/ }).click();
+    await page.getByLabel('Connected account', { exact: true }).selectOption(instagramId);
     await expect(page.getByRole('main').getByRole('alert')).toContainText('Account report temporarily unavailable');
     await expect(page.getByText('Our next chapter starts here')).toHaveCount(0);
-    await expect(page.getByRole('button', { name: /Studio Instagram/ })).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByLabel('Connected account', { exact: true })).toHaveValue(instagramId);
     await page.unroute('**/analytics/workspace-report?**');
     await page.getByRole('button', { name: 'Retry', exact: true }).click();
     await expect(page.getByText('Instagram studio launch')).toBeVisible();
@@ -119,7 +185,7 @@ test('report refresh updates platform metrics for the selected account', async (
     });
     await page.goto('/user/analytics');
     await expect(page.getByRole('button', { name: 'Export CSV' })).toBeEnabled();
-    await page.getByRole('button', { name: /Studio Instagram/ }).click();
+    await page.getByLabel('Connected account', { exact: true }).selectOption(instagramId);
     await expect(page.getByRole('button', { name: 'Export CSV' })).toBeEnabled();
     const before = metricRequests;
     const nextMetric = page.waitForRequest((request) => request.url().includes('/analytics/account-metrics?') && new URL(request.url()).searchParams.get('accountId') === instagramId);
@@ -127,7 +193,7 @@ test('report refresh updates platform metrics for the selected account', async (
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     await nextMetric;
     await expect.poll(() => metricRequests).toBeGreaterThan(before);
-    await expect(page.getByRole('button', { name: /Studio Instagram/ })).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByLabel('Connected account', { exact: true })).toHaveValue(instagramId);
     await expect(page.getByRole('heading', { name: 'Engagement breakdown' })).toBeVisible();
 });
 

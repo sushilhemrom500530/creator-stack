@@ -14,7 +14,7 @@ import { CloudinaryStorageProvider } from './storage/cloudinary.storage';
 import { S3StorageProvider } from './storage/s3.storage';
 import { Workspace, WorkspaceDocument } from '../workspaces/schemas/workspace.schema';
 import { Post, PostDocument, PostStatus } from '../posts/schemas/post.schema';
-import { SocialAccount, SocialAccountDocument } from '../social-accounts/schemas/social-account.schema';
+import { SocialAccount, SocialAccountDocument, SocialPlatform } from '../social-accounts/schemas/social-account.schema';
 
 export interface FileValidationOptions {
   allowedMimeTypes?: string[];
@@ -268,7 +268,8 @@ export class UploadsService {
     const scope = { workspaceId: new Types.ObjectId(workspaceId), isDeleted: false };
     if (accountId === undefined && !platform) return scope;
     if (accountId !== undefined && !Types.ObjectId.isValid(accountId)) throw new BadRequestException('Invalid account ID.');
-    const accounts = await this.accounts.find({ ...scope, ...(accountId ? { _id: new Types.ObjectId(accountId) } : {}), ...(platform ? { platform } : {}) }).select('_id').lean();
+    if (platform && !Object.values(SocialPlatform).includes(platform as SocialPlatform)) throw new BadRequestException('Invalid platform.');
+    const accounts = await this.accounts.find({ ...scope, ...(accountId ? { _id: new Types.ObjectId(accountId) } : {}), ...(platform ? { platform: platform as SocialPlatform } : {}) }).select('_id').lean();
     if (accountId && !accounts.length) {
       throw new NotFoundException('Connected account not found in this workspace.');
     }

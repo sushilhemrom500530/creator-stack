@@ -21,12 +21,21 @@ export function supportedFields(account: ReportingAccount, metrics?: AccountMetr
     return [];
 }
 
+export function metricLabel(key: string, accounts: ReportingAccount[], fallback: string): string {
+    const platforms = new Set(accounts.map((a) => a.platform));
+    if (platforms.size !== 1) return fallback;
+    if (key === "likes") return platforms.has("facebook") ? "Like reactions" : "Post likes";
+    if (key === "comments") return platforms.has("threads") ? "Replies" : "Comments";
+    if (key === "shares") return platforms.has("threads") ? "Reposts & quotes" : "Shares";
+    return fallback;
+}
+
 export function EngagementBreakdown({ accounts, values }: { accounts: ReportingAccount[]; values: Record<string, AccountMetrics | null> }) {
-    const fields = metricFields.filter((field) => accounts.some((a) => supportedFields(a, values[a.id]).includes(field.key)));
+    const fields = metricFields.filter((field) => !["followers", "views", "engagements"].includes(field.key) && accounts.some((a) => supportedFields(a, values[a.id]).includes(field.key)));
     return <section className="card overflow-hidden dark:bg-[#1A1D21]">
         <div className="p-6"><h2 className="text-lg font-semibold">Engagement breakdown</h2><p className="mt-1 text-sm text-slate-500 dark:text-zinc-400">Metrics available for the selected account types. Totals across accounts may include the same people.</p></div>
         {!fields.length ? <p className="px-6 pb-6 text-sm text-slate-500 dark:text-zinc-400">Platform insights are not supported for the selected account type. Publishing activity is shown below.</p> : <div className="overflow-x-auto"><table className="w-full min-w-[640px] text-left text-sm">
-            <thead className="bg-slate-50 text-slate-500 dark:bg-zinc-800 dark:text-zinc-400"><tr><th scope="col" className="px-6 py-3">Account</th>{fields.map((f) => <th scope="col" key={f.key} className="px-6 py-3 font-medium"><span className="block whitespace-nowrap">{f.label}</span><span className="mt-1 block text-xs font-normal">{f.period}</span></th>)}</tr></thead>
+            <thead className="bg-slate-50 text-slate-500 dark:bg-zinc-800 dark:text-zinc-400"><tr><th scope="col" className="px-6 py-3">Account</th>{fields.map((f) => <th scope="col" key={f.key} className="px-6 py-3 font-medium"><span className="block">{metricLabel(f.key, accounts, f.label)}</span><span className="mt-1 block text-xs font-normal">{f.period}</span></th>)}</tr></thead>
             <tbody>{accounts.map((account) => <tr key={account.id} className="border-t border-slate-100 dark:border-zinc-800"><th scope="row" className="px-6 py-4 font-medium"><span className="block">{account.name}</span><span className="mt-1 block text-xs font-normal text-slate-500">{platformName(account.platform)}</span></th>{fields.map((field) => {
                 const metric = values[account.id];
                 const supported = supportedFields(account, metric).includes(field.key);

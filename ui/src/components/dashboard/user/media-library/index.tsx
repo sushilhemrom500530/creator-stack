@@ -44,7 +44,11 @@ function Library({ workspaceId }: { workspaceId: string }) {
     const data = accountsReady && state?.key === key ? state.gallery : null;
     const summary = accountsReady && state?.key === key ? state.summary : undefined;
 
-    useEffect(() => { setPage(1); setPreview(null); setDeleting(null); setDeleteError(""); setNotice(""); }, [accountId, platform]);
+    const selectionKey = `${platform}:${accountId}`;
+    const [previousSelection, setPreviousSelection] = useState(selectionKey);
+    if (previousSelection !== selectionKey) {
+        setPreviousSelection(selectionKey); setPage(1); setPreview(null); setDeleting(null); setDeleteError(""); setNotice("");
+    }
 
     useEffect(() => {
         const timer = setTimeout(() => { setQuery(search.trim()); setPage(1); }, 300);
@@ -143,7 +147,7 @@ function Library({ workspaceId }: { workspaceId: string }) {
         </section>
         {error?.key === key && <div role="alert" className="rounded-xl bg-amber-500/10 p-4 text-sm text-amber-800 dark:text-amber-300">{error.message} <button className="btn underline" onClick={() => setRevision((r) => r + 1)}>Retry</button></div>}
         {!data && error?.key !== key && <div role="status" className="py-16 text-center"><Spin /><p className={`mt-3 text-sm ${muted}`}>Loading your media…</p></div>}
-        {data && !data.data.length && <div className="card space-y-3 p-12 text-center dark:bg-[#1A1D21]"><FolderOpen size={40} className="mx-auto text-primary" /><h2 className="text-xl font-semibold">{accountId || query || tab !== "all" ? "No matching files" : "Your library starts here"}</h2><p className={`text-sm ${muted}`}>{accountId || query || tab !== "all" ? "Try another account, name or media type, or view all workspace media." : "Upload images, videos, audio, documents or ZIP files. Files uploaded while creating posts appear here automatically."}</p>{(accountId || query || tab !== "all") && <button className={control} onClick={() => { setAccountId(""); setSearch(""); setTab("all"); setPage(1); }}>Clear filters</button>}</div>}
+        {data && !data.data.length && <div className="card space-y-3 p-12 text-center dark:bg-[#1A1D21]"><FolderOpen size={40} className="mx-auto text-primary" /><h2 className="text-xl font-semibold">{accountId || platform || query || tab !== "all" ? "No matching files" : "Your library starts here"}</h2><p className={`text-sm ${muted}`}>{accountId || platform || query || tab !== "all" ? "Try another account, name or media type, or view all workspace media." : "Upload images, videos, audio, documents or ZIP files. Files uploaded while creating posts appear here automatically."}</p>{(accountId || platform || query || tab !== "all") && <button className={control} onClick={() => { scope.clear(); setSearch(""); setTab("all"); setPage(1); }}>Clear filters</button>}</div>}
         {data && <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">{data.data.map((file) => <article key={file._id} className="card overflow-hidden dark:bg-[#1A1D21]">
             <button aria-label={`Preview ${file.originalName}`} onClick={() => setPreview(file)} className="btn relative flex aspect-[4/3] w-full items-center justify-center overflow-hidden bg-slate-100 dark:bg-zinc-800">
                 {kind(file) === "image" && safeUrl(file) ? <img src={file.thumbnailUrl || safeUrl(file)} alt={file.originalName} loading="lazy" className="h-full w-full object-cover" /> : kind(file) === "video" ? <Video size={42} className="text-primary" /> : kind(file) === "audio" ? <Music2 size={42} className="text-primary" /> : <FileText size={42} className="text-primary" />}

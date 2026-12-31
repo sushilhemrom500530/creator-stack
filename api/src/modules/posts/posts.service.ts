@@ -97,8 +97,13 @@ export class PostsService {
       throw new NotFoundException('Connected account not found.');
     }
     const scoped = Boolean(dto.accountId || dto.platform);
+    const categoryAccounts = dto.platform && !dto.accountId
+      ? await this.socialAccountModel.find({ workspaceId: new Types.ObjectId(dto.workspaceId), platform: dto.platform, isDeleted: false }).select('_id').lean()
+      : null;
+    const categoryIds = categoryAccounts?.map((account) => account._id);
     const targetMatch = {
       ...(dto.accountId ? { accountId: new Types.ObjectId(dto.accountId) } : {}),
+      ...(categoryIds ? { accountId: { $in: categoryIds } } : {}),
       ...(dto.platform ? { platform: dto.platform } : {}),
     };
     const range = { $gte: start, $lt: end };
@@ -116,6 +121,7 @@ export class PostsService {
       ...(scoped ? [
         { $set: { targets: { $filter: { input: '$targets', as: 'target', cond: { $and: [
           ...(dto.accountId ? [{ $eq: ['$$target.accountId', new Types.ObjectId(dto.accountId)] }] : []),
+          ...(categoryIds ? [{ $in: ['$$target.accountId', categoryIds] }] : []),
           ...(dto.platform ? [{ $eq: ['$$target.platform', dto.platform] }] : []),
         ] } } } } },
         { $set: {
