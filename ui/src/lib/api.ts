@@ -563,7 +563,7 @@ export interface InboxMessage {
 }
 
 export const inboxApi = {
-  getConversations: (params: { workspaceId: string; accountId?: string; search?: string; page?: number; limit?: number }) =>
+  getConversations: (params: { workspaceId: string; accountId?: string; search?: string; unread?: 'true'; page?: number; limit?: number }) =>
     api.get<{
       data: InboxConversation[];
       meta: { total: number; page: number; limit: number; totalPages: number };
@@ -579,8 +579,12 @@ export const inboxApi = {
       params,
     ),
 
-  sendMessage: (conversationId: string, text: string) =>
-    api.post<InboxMessage>(`/inbox/conversations/${conversationId}/messages`, { text }),
+  /** Messenger sends text and files as separate messages: pass one of the two. */
+  sendMessage: (conversationId: string, body: { text: string } | { mediaId: string }) =>
+    api.post<InboxMessage>(`/inbox/conversations/${conversationId}/messages`, body),
+
+  setTyping: (conversationId: string, typing: boolean) =>
+    api.post<{ success: boolean }>(`/inbox/conversations/${conversationId}/typing`, { typing }),
 
   markAsRead: (conversationId: string) =>
     api.patch<{ success: boolean }>(`/inbox/conversations/${conversationId}/read`),

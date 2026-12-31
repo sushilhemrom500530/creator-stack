@@ -41,6 +41,9 @@ export interface SocialProvider {
    */
   onAccountConnected?(account: SocialAccountContext): Promise<AccountConnectedResult>;
 
+  /** True when onAccountConnected should run again because the setup it records is out of date. */
+  isAccountSetupOutdated?(metadata?: Record<string, any>): boolean;
+
   /**
    * Pre-disconnect hook (e.g. remove webhook subscription). Best effort.
    */

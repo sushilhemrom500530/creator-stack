@@ -376,7 +376,10 @@ export class SocialAccountsService {
 
       // Retry a previously failed post-connect setup (e.g. webhook subscription) with the fresh token.
       // (also covers accounts connected before webhook subscription existed: flag is undefined)
-      if (provider.onAccountConnected && account.metadata?.webhooksSubscribed !== true) {
+      if (
+        provider.onAccountConnected &&
+        (account.metadata?.webhooksSubscribed !== true || provider.isAccountSetupOutdated?.(account.metadata))
+      ) {
         const hookResult = await provider.onAccountConnected(
           this.buildAccountContext(account, tokenResult.accessToken, tokenResult.refreshToken),
         );

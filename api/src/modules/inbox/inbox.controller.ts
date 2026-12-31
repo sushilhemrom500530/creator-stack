@@ -4,7 +4,7 @@ import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger'
 import { CurrentUser } from '../../common/decorators';
 import { JwtAuthGuard } from '../auth/guards';
 import { InboxService } from './inbox.service';
-import { ListConversationsDto, ListMessagesDto, SendMessageDto, SyncInboxDto } from './dto';
+import { ListConversationsDto, ListMessagesDto, SendMessageDto, SyncInboxDto, TypingDto } from './dto';
 
 @ApiTags('Inbox (Messenger)')
 @ApiBearerAuth()
@@ -63,7 +63,14 @@ export class InboxController {
     @Param('id') conversationId: string,
     @Body() dto: SendMessageDto,
   ) {
-    return this.inboxService.sendReply(userId, conversationId, dto.text);
+    return this.inboxService.sendReply(userId, conversationId, dto);
+  }
+
+  @Post('conversations/:id/typing')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Show or hide the typing indicator in Messenger' })
+  setTyping(@CurrentUser('userId') userId: string, @Param('id') conversationId: string, @Body() dto: TypingDto) {
+    return this.inboxService.setTyping(userId, conversationId, dto.typing);
   }
 
   @Patch('conversations/:id/read')

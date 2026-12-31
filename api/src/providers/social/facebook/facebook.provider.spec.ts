@@ -175,6 +175,13 @@ describe('FacebookProvider', () => {
       expect(res.metadata).toMatchObject({ webhooksSubscribed: true, webhookError: null });
     });
 
+    it('asks for a new subscription when delivery and read receipts are missing', async () => {
+      const { metadata } = await provider.onAccountConnected(account);
+      expect(provider.isAccountSetupOutdated(metadata)).toBe(false);
+      expect(provider.isAccountSetupOutdated({ webhookFields: ['messages', 'message_echoes', 'feed'] })).toBe(true);
+      expect(provider.isAccountSetupOutdated({ connectionType: 'profile' })).toBe(false);
+    });
+
     it('never throws when subscription fails and records the reason', async () => {
       client.subscribePageToWebhooks.mockRejectedValue(new Error('(#200) Permissions error'));
       const res = await provider.onAccountConnected(account);

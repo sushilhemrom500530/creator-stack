@@ -94,6 +94,9 @@ export interface FacebookUserProfile {
   profile_pic?: string;
 }
 
+export type MessengerAttachmentType = 'image' | 'video' | 'audio' | 'file';
+export type MessengerSenderAction = 'typing_on' | 'typing_off' | 'mark_seen';
+
 export interface FacebookConversationMessage {
   id: string;
   message?: string;

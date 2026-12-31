@@ -1,6 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsBoolean, IsDateString, IsInt, IsMongoId, IsNotEmpty, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
+import { IsBoolean, IsDateString, IsIn, IsInt, IsMongoId, IsNotEmpty, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
 
 export class SyncInboxDto {
   @IsOptional()
@@ -29,6 +29,11 @@ export class ListConversationsDto {
   @IsOptional()
   @MaxLength(100)
   search?: string;
+
+  @ApiPropertyOptional({ description: 'Only conversations with unread messages', enum: ['true', 'false'] })
+  @IsIn(['true', 'false'])
+  @IsOptional()
+  unread?: string;
 
   @ApiPropertyOptional({ default: 1 })
   @Type(() => Number)
@@ -68,10 +73,23 @@ export class ListMessagesDto {
 /** Messenger caps text messages at 2000 characters. */
 export const MESSENGER_MAX_TEXT_LENGTH = 2000;
 
+/** Messenger sends text and files as separate messages, so a request carries exactly one of the two. */
 export class SendMessageDto {
-  @ApiProperty({ example: 'Thanks for reaching out! How can we help?' })
+  @ApiPropertyOptional({ example: 'Thanks for reaching out! How can we help?' })
+  @IsOptional()
   @IsString()
   @IsNotEmpty()
   @MaxLength(MESSENGER_MAX_TEXT_LENGTH)
-  text: string;
+  text?: string;
+
+  @ApiPropertyOptional({ description: 'Id of a file in the workspace media library' })
+  @IsOptional()
+  @IsMongoId()
+  mediaId?: string;
+}
+
+export class TypingDto {
+  @ApiProperty({ description: 'true while the user is writing a reply' })
+  @IsBoolean()
+  typing: boolean;
 }

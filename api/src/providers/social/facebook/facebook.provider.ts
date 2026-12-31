@@ -266,6 +266,13 @@ export class FacebookProvider implements SocialProvider {
     }
   }
 
+  /** True when the Page was subscribed before newer webhook fields (delivery / read receipts) were added. */
+  isAccountSetupOutdated(metadata?: Record<string, any>): boolean {
+    if (isFacebookProfileConnection(metadata)) return false;
+    const current: string[] = Array.isArray(metadata?.webhookFields) ? metadata.webhookFields : [];
+    return FACEBOOK_PAGE_WEBHOOK_FIELDS.some((field) => !current.includes(field));
+  }
+
   async onAccountDisconnected(account: SocialAccountContext): Promise<void> {
     if (isFacebookProfileConnection(account.metadata)) return;
     try {

@@ -18,16 +18,32 @@ import {
   SocialAccountStatus,
   SocialPlatform,
 } from '../social-accounts/schemas/social-account.schema';
+import { Media, MediaDocument } from '../uploads/schemas/media.schema';
 import { SocialAccountsService } from '../social-accounts/social-accounts.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { FacebookClient } from '../../providers/social/facebook/facebook.client';
 import { FacebookGraphError } from '../../providers/social/facebook/facebook.errors';
+import type { MessengerAttachmentType, MessengerSenderAction } from '../../providers/social/facebook/facebook.types';
 import { decryptToken } from '../../common/utils';
-import { ListConversationsDto, ListMessagesDto, SyncInboxDto } from './dto';
+import { ListConversationsDto, ListMessagesDto, SendMessageDto, SyncInboxDto } from './dto';
 import { MessengerAttachmentPayload, MessengerEvent } from './facebook-webhook.types';
 
 /** Messenger standard messaging window. */
 export const MESSENGER_REPLY_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+const MB = 1024 * 1024;
+/** Messenger's own limits: images are capped lower than every other file. */
+export const MESSENGER_MAX_IMAGE_BYTES = 8 * MB;
+export const MESSENGER_MAX_FILE_BYTES = 25 * MB;
+const MESSENGER_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif']);
+
+/** How Messenger should show a library file. Based on MIME type: Cloudinary stores PDFs as images and audio as video. */
+export function messengerAttachmentType(mimeType: string): MessengerAttachmentType {
+  if (MESSENGER_IMAGE_TYPES.has(mimeType)) return 'image';
+  if (mimeType.startsWith('video/')) return 'video';
+  if (mimeType.startsWith('audio/')) return 'audio';
+  return 'file';
+}
 
 export interface IngestResult {
   stored: boolean;
@@ -92,6 +108,7 @@ export class InboxService {
     private readonly socialAccountsService: SocialAccountsService,
     private readonly notificationsService: NotificationsService,
     private readonly facebookClient: FacebookClient,
+    @InjectModel(Media.name) private readonly mediaModel: Model<MediaDocument>,
   ) {}
 
   // ───────────────────────────── Access control ─────────────────────────────
@@ -331,6 +348,7 @@ export class InboxService {
       const accountObjectId = toObjectId(dto.accountId, 'account id');
       query.socialAccountId = accountIds.some((id) => id.equals(accountObjectId)) ? accountObjectId : { $in: [] };
     }
+    if (dto.unread === 'true') query.unreadCount = { $gt: 0 };
     if (dto.search) {
       const safe = dto.search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       query.$or = [
@@ -430,6 +448,8 @@ export class InboxService {
         { $set: { unreadCount: 0 } },
       );
       this.publishChange(conversation.workspaceId, conversation._id as Types.ObjectId);
+      // Not awaited: opening a chat must never wait for (or fail because of) Facebook.
+      void this.sendSenderAction(conversation, 'mark_seen');
     }
     await this.notificationsService.markGroupAsRead(userId, `messenger:${conversation._id}`);
     return { success: true };
@@ -450,12 +470,58 @@ export class InboxService {
     return { unreadCount: result?.unreadCount || 0, unreadConversations: result?.unreadConversations || 0 };
   }
 
+  /** Shows or hides "typing…" for the person while a teammate writes a reply. */
+  async setTyping(userId: string, conversationId: string, typing: boolean): Promise<{ success: boolean }> {
+    const conversation = await this.getConversationForUser(conversationId, userId);
+    return { success: await this.sendSenderAction(conversation, typing ? 'typing_on' : 'typing_off') };
+  }
+
+  /** Cosmetic Messenger signals: best effort, never throws. */
+  private async sendSenderAction(conversation: ConversationDocument, action: MessengerSenderAction): Promise<boolean> {
+    try {
+      if (!conversation.lastInboundAt || Date.now() - conversation.lastInboundAt.getTime() >= MESSENGER_REPLY_WINDOW_MS) return false;
+      const account = await this.socialAccountModel.findOne({
+        _id: conversation.socialAccountId,
+        platform: SocialPlatform.FACEBOOK,
+        status: SocialAccountStatus.ACTIVE,
+        isDeleted: false,
+      });
+      if (!account || account.metadata?.connectionType === 'profile') return false;
+      await this.facebookClient.sendMessengerAction(
+        account.platformAccountId,
+        decryptToken(account.accessTokenEncrypted),
+        conversation.participantId,
+        action,
+      );
+      return true;
+    } catch (error: any) {
+      this.logger.debug(`Messenger ${action} failed for conversation ${conversation._id}: ${error.message}`);
+      return false;
+    }
+  }
+
+  /** Resolves a library file of the conversation's own workspace into something Messenger accepts. */
+  private async resolveAttachment(workspaceId: Types.ObjectId, mediaId: string) {
+    const media = await this.mediaModel.findOne({ _id: toObjectId(mediaId, 'file id'), workspaceId, isDeleted: false });
+    if (!media) throw new NotFoundException('This file is no longer in your media library.');
+    if (media.mimeType.startsWith('image/') && !MESSENGER_IMAGE_TYPES.has(media.mimeType)) {
+      throw new BadRequestException('Messenger supports JPG, PNG and GIF images.');
+    }
+    const type = messengerAttachmentType(media.mimeType);
+    const limit = type === 'image' ? MESSENGER_MAX_IMAGE_BYTES : MESSENGER_MAX_FILE_BYTES;
+    if (media.size > limit) {
+      throw new BadRequestException(`This file is too large for Messenger. The limit is ${limit / MB} MB.`);
+    }
+    return { type, url: media.secureUrl, name: media.originalName };
+  }
+
   /**
-   * Sends a Messenger reply from the Page to the conversation participant.
+   * Sends one Messenger reply (text or a library file) from the Page to the conversation participant.
    */
-  async sendReply(userId: string, conversationId: string, rawText: string) {
-    const text = (rawText || '').trim();
-    if (!text) throw new BadRequestException('Message cannot be empty.');
+  async sendReply(userId: string, conversationId: string, dto: SendMessageDto) {
+    const text = (dto.text || '').trim();
+    if (!text && !dto.mediaId) throw new BadRequestException('Message cannot be empty.');
+    if (text && dto.mediaId) throw new BadRequestException('Send the file and the text as separate messages.');
 
     const conversation = await this.getConversationForUser(conversationId, userId);
     const account = await this.socialAccountModel.findOne({ _id: conversation.socialAccountId, isDeleted: false });
@@ -475,14 +541,15 @@ export class InboxService {
       );
     }
 
+    const attachment = dto.mediaId ? await this.resolveAttachment(conversation.workspaceId, dto.mediaId) : null;
+    const attachments: MessageAttachment[] = attachment ? [attachment] : [];
+
     let response: { message_id: string; recipient_id: string };
     try {
-      response = await this.facebookClient.sendMessengerText(
-        account.platformAccountId,
-        decryptToken(account.accessTokenEncrypted),
-        conversation.participantId,
-        text,
-      );
+      const token = decryptToken(account.accessTokenEncrypted);
+      response = attachment
+        ? await this.facebookClient.sendMessengerAttachment(account.platformAccountId, token, conversation.participantId, attachment)
+        : await this.facebookClient.sendMessengerText(account.platformAccountId, token, conversation.participantId, text);
     } catch (error: any) {
       if (error instanceof FacebookGraphError && error.requiresReauth) {
         await this.socialAccountsService.markNeedsReauth(account._id.toString(), error.message);
@@ -503,7 +570,7 @@ export class InboxService {
         senderId: account.platformAccountId,
         recipientId: conversation.participantId,
         text,
-        attachments: [],
+        attachments,
         status: MessageStatus.SENT,
         sentAt,
         sentByUserId: new Types.ObjectId(userId),
@@ -522,7 +589,7 @@ export class InboxService {
       { _id: conversation._id },
       {
         $set: {
-          lastMessageText: previewText(text, []),
+          lastMessageText: previewText(text, attachments),
           lastMessageAt: sentAt,
           lastMessageDirection: MessageDirection.OUTBOUND,
         },

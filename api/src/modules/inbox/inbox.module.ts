@@ -4,6 +4,7 @@ import { Conversation, ConversationSchema } from './schemas/conversation.schema'
 import { Message, MessageSchema } from './schemas/message.schema';
 import { Workspace, WorkspaceSchema } from '../workspaces/schemas/workspace.schema';
 import { Post, PostSchema } from '../posts/schemas/post.schema';
+import { Media, MediaSchema } from '../uploads/schemas/media.schema';
 import { SocialAccountsModule } from '../social-accounts/social-accounts.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { InboxService } from './inbox.service';
@@ -18,6 +19,7 @@ import { FacebookWebhookController } from './facebook-webhook.controller';
       { name: Message.name, schema: MessageSchema },
       { name: Workspace.name, schema: WorkspaceSchema },
       { name: Post.name, schema: PostSchema },
+      { name: Media.name, schema: MediaSchema },
     ]),
     SocialAccountsModule,
     NotificationsModule,

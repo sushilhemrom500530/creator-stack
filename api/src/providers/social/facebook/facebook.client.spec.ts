@@ -108,6 +108,17 @@ describe('FacebookClient', () => {
     });
   });
 
+  it('sends a file by URL and sender actions as separate Messenger calls', async () => {
+    fetchMock.mockImplementation(async () => jsonResponse({ recipient_id: 'PSID', message_id: 'm_2' }));
+    await client.sendMessengerAttachment('PAGE', 'T', 'PSID', { type: 'image', url: 'https://cdn/x.png' });
+    await client.sendMessengerAction('PAGE', 'T', 'PSID', 'typing_on');
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      recipient: { id: 'PSID' }, messaging_type: 'RESPONSE',
+      message: { attachment: { type: 'image', payload: { url: 'https://cdn/x.png', is_reusable: false } } },
+    });
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({ recipient: { id: 'PSID' }, sender_action: 'typing_on' });
+  });
+
   it('loads older messages with a cursor on the same conversation when importing history', async () => {
     const thread = { id: 'thread1', updated_time: '', messages: {
       data: [{ id: 'newer', created_time: '' }],

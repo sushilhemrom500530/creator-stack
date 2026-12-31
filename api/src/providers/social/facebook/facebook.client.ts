@@ -12,6 +12,8 @@ import {
   FacebookConversationsResponse,
   FacebookConversation,
   FacebookMessagePage,
+  MessengerAttachmentType,
+  MessengerSenderAction,
   FACEBOOK_PAGE_WEBHOOK_FIELDS,
 } from './facebook.types';
 import { FacebookGraphError } from './facebook.errors';
@@ -336,6 +338,40 @@ export class FacebookClient {
         message: { text },
       },
       fallbackError: 'Failed to send the Messenger reply.',
+    });
+  }
+
+  /** Sends one file (public HTTPS URL that Facebook downloads) from the Page. Messenger sends files and text separately. */
+  async sendMessengerAttachment(
+    pageId: string,
+    pageAccessToken: string,
+    recipientPsid: string,
+    attachment: { type: MessengerAttachmentType; url: string },
+  ): Promise<FacebookSendMessageResponse> {
+    return this.graphRequest<FacebookSendMessageResponse>('POST', `${pageId}/messages`, {
+      accessToken: pageAccessToken,
+      body: {
+        recipient: { id: recipientPsid },
+        messaging_type: 'RESPONSE',
+        message: { attachment: { type: attachment.type, payload: { url: attachment.url, is_reusable: false } } },
+      },
+      fallbackError: 'Failed to send the attachment.',
+      timeoutMs: 60_000, // Facebook downloads the file before answering
+    });
+  }
+
+  /** Shows "typing…" or "seen" to the person in Messenger. */
+  async sendMessengerAction(
+    pageId: string,
+    pageAccessToken: string,
+    recipientPsid: string,
+    action: MessengerSenderAction,
+  ): Promise<void> {
+    await this.graphRequest('POST', `${pageId}/messages`, {
+      accessToken: pageAccessToken,
+      body: { recipient: { id: recipientPsid }, sender_action: action },
+      fallbackError: 'Failed to update the Messenger conversation state.',
+      timeoutMs: 10_000,
     });
   }
 
