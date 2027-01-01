@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { signIn, testUser } from './session';
 
 const workspaceId = '111111111111111111111111';
 const pageId = '222222222222222222222222';
@@ -27,19 +28,21 @@ async function mockApi(page: Page, { failFirstSend = false } = {}) {
         message(3, 'inbound', 'Do you deliver race packs?', 5),
         message(4, 'inbound', 'Details are at https://example.com/packs. Do you deliver on Saturdays?', 4),
     ];
+    await signIn(page);
     await page.addInitScript(([ws]) => {
-        localStorage.setItem('token', 'test'); localStorage.setItem('active_workspace_id', ws);
+        localStorage.setItem('active_workspace_id', ws);
     }, [workspaceId]);
     await page.route(/fonts\.(googleapis|gstatic)\.com|example\.invalid/, (route) => route.abort());
-    await page.route((url) => /\/(api\/v1|inbox\/|notifications|uploads|workspaces|social-accounts)/.test(url.pathname) && !url.pathname.startsWith('/user/') && !url.pathname.startsWith('/_next'), async (route) => {
+    await page.route((url) => /\/(api\/v1|inbox\/|notifications|uploads|users|workspaces|social-accounts)/.test(url.pathname) && !url.pathname.startsWith('/user/') && !url.pathname.startsWith('/_next'), async (route) => {
         const request = route.request();
         const url = new URL(request.url());
         const reply = (data: unknown, status = 200) => route.fulfill({ status, json: status < 400 ? { success: true, data } : data });
+        if (url.pathname.endsWith('/users/me')) return reply(testUser);
         if (url.pathname.endsWith('/events')) return route.fulfill({ status: 503, body: '' });
         if (url.pathname.endsWith('/typing')) { calls.typing.push(request.postDataJSON().typing); return reply({ success: true }); }
         if (url.pathname.endsWith('/read')) { jane.unreadCount = 0; return reply({ success: true }); }
         if (url.pathname.endsWith('/sync')) return reply({ conversationsSynced: 0, messagesImported: 0 });
-        if (url.pathname.endsWith('/uploads/cloudinary')) { calls.uploads++; return reply({ _id: 'cccccccccccccccccccccccc', secureUrl: 'https://example.invalid/menu.png' }); }
+        if (url.pathname.endsWith('/uploads')) { calls.uploads++; return reply({ _id: 'cccccccccccccccccccccccc', secureUrl: 'https://example.invalid/menu.png' }); }
         if (url.pathname.endsWith('/messages') && request.method() === 'POST') {
             const body = request.postDataJSON();
             calls.sent.push(body);
@@ -130,7 +133,7 @@ test('unread filter, closed reply window and drafts per conversation', async ({ 
     await expect(page.getByRole('button', { name: /Omar Haddad/ })).toBeVisible();
     await page.getByRole('button', { name: 'Unread', exact: true }).click();
     await expect(page.getByRole('button', { name: /Omar Haddad/ })).toHaveCount(0);
-    expect(calls.unread).toBe(true);
+    await expect.poll(() => calls.unread).toBe(true);
     await page.getByRole('button', { name: 'All', exact: true }).click();
     await page.getByRole('button', { name: /Jane Cooper/ }).click();
     await page.getByLabel('Reply message').fill('Half written');
@@ -139,6 +142,22 @@ test('unread filter, closed reply window and drafts per conversation', async ({ 
     await expect(page.getByLabel('Reply message')).toHaveCount(0);
     await page.getByRole('button', { name: /Jane Cooper/ }).click();
     await expect(page.getByLabel('Reply message')).toHaveValue('Half written');
+});
+
+test('typing that starts while the conversation is loading is kept', async ({ page }) => {
+    await mockApi(page);
+    let release = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    await page.route(/\/inbox\/conversations\/[^/]+\/messages/, async (route) => { await held; await route.fallback(); });
+    await page.goto('/user/inbox', { waitUntil: 'domcontentloaded' });
+    await page.getByRole('button', { name: /Jane Cooper/ }).click();
+    const box = page.getByLabel('Reply message');
+    await box.pressSequentially('Hello ');
+    release();
+    await expect(page.getByText(/^Messaging /)).toBeVisible();
+    await expect(box).toBeFocused();
+    await page.keyboard.type('Jane');
+    await expect(box).toHaveValue('Hello Jane');
 });
 
 test('works on a phone and in dark mode without sideways scrolling', async ({ page }) => {

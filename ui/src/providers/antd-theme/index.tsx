@@ -1,7 +1,8 @@
 "use client";
 
 import React from "react";
-import { ConfigProvider, App, ThemeConfig } from "antd";
+import { ConfigProvider, App, ThemeConfig, theme as antdTheme } from "antd";
+import { useTheme } from "@/providers/mode-theme";
 
 // Centralized Ant Design Theme Configuration
 export const antdThemeConfig: ThemeConfig = {
@@ -177,13 +178,32 @@ export const antdThemeConfig: ThemeConfig = {
     },
 };
 
+/** The dark value for every light color used above, so both themes share one configuration. */
+const DARK_COLORS: Record<string, string> = {
+    "#FFFFFF": "#18181B", "#F4F5F8": "#09090B", "#F8FAFC": "#1F1F23", "#FAF5FF": "#2A1F3D", "#F1F5F9": "#27272A", "#E2E8F0": "#3F3F46",
+    "#09090B": "#F4F4F5", "#1E293B": "#E4E4E7", "#475569": "#A1A1AA", "#64748B": "#A1A1AA", "#94A3B8": "#71717A",
+};
+const toDark = <T extends object>(tokens: T): T => Object.fromEntries(Object.entries(tokens).map(([key, value]) => [key, (typeof value === "string" && DARK_COLORS[value.toUpperCase()]) || value])) as T;
+
+const antdDarkThemeConfig: ThemeConfig = {
+    algorithm: antdTheme.darkAlgorithm,
+    token: toDark(antdThemeConfig.token!),
+    components: {
+        ...Object.fromEntries(Object.entries(antdThemeConfig.components!).map(([name, tokens]) => [name, toDark(tokens as object)])),
+        Select: { ...toDark(antdThemeConfig.components!.Select!), optionSelectedColor: "#C4B5FD" },
+        Tabs: { ...toDark(antdThemeConfig.components!.Tabs!), itemSelectedColor: "#C4B5FD", itemHoverColor: "#A78BFA" },
+        Tooltip: { colorBgSpotlight: "#3F3F46", borderRadius: 8 },
+    },
+};
+
 export interface AntdThemeProviderProps {
     children: React.ReactNode;
 }
 
 export default function AntdThemeProvider({ children }: AntdThemeProviderProps) {
+    const { theme } = useTheme();
     return (
-        <ConfigProvider theme={antdThemeConfig}>
+        <ConfigProvider theme={theme === "dark" ? antdDarkThemeConfig : antdThemeConfig}>
             <App>{children}</App>
         </ConfigProvider>
     );

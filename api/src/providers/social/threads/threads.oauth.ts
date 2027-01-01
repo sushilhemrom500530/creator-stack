@@ -98,6 +98,7 @@ export class ThreadsOAuth {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: body.toString(),
+      signal: AbortSignal.timeout(30_000),
     });
 
     const data = await response.json();
@@ -123,7 +124,7 @@ export class ThreadsOAuth {
       access_token: shortLivedToken,
     });
 
-    const response = await fetch(`${url}?${params.toString()}`, { method: 'GET' });
+    const response = await fetch(`${url}?${params.toString()}`, { method: 'GET', signal: AbortSignal.timeout(30_000) });
     const data = await response.json();
 
     if (!response.ok || data.error) {
@@ -145,7 +146,7 @@ export class ThreadsOAuth {
       access_token: longLivedToken,
     });
 
-    const response = await fetch(`${url}?${params.toString()}`, { method: 'GET' });
+    const response = await fetch(`${url}?${params.toString()}`, { method: 'GET', signal: AbortSignal.timeout(30_000) });
     const data = await response.json();
 
     if (!response.ok || data.error) {

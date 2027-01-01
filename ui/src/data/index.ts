@@ -105,7 +105,27 @@ export const userMenuData: MenuData = {
                     label: "Notifications",
                     href: "/user/notifications",
                     icon: Bell,
-                }
+                },
+                {
+                    label: "Workspaces & Team",
+                    href: "/user/workspaces",
+                    icon: Users,
+                },
+                {
+                    label: "Billing",
+                    href: "/user/billing",
+                    icon: CreditCard,
+                },
+                {
+                    label: "Help & Support",
+                    href: "/user/support",
+                    icon: LifeBuoy,
+                },
+                {
+                    label: "Settings",
+                    href: "/user/settings",
+                    icon: Settings,
+                },
             ],
         },
     ],
@@ -174,7 +194,7 @@ export const adminMenuData: MenuData = {
                     icon: BadgeDollarSign,
                 },
                 {
-                    label: "Reports",
+                    label: "Abuse Reports",
                     href: "/admin/reports",
                     icon: Flag,
                 },

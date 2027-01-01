@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsNotEmpty, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import { IsNotEmpty, IsOptional, IsString, IsUrl, MaxLength, MinLength, ValidateIf } from 'class-validator';
 
 export class CreateWorkspaceDto {
   @ApiProperty({ example: 'Acme Media Brand' })
@@ -22,7 +22,8 @@ export class CreateWorkspaceDto {
   description?: string;
 
   @ApiPropertyOptional({ example: 'https://cdn.example.com/logo.png' })
-  @IsString()
-  @IsOptional()
+  @ValidateIf((dto) => !!dto.logo)
+  @IsUrl({ protocols: ['https'], require_protocol: true })
+  @MaxLength(2048)
   logo?: string;
 }

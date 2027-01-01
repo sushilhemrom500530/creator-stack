@@ -3,7 +3,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { App } from "antd";
 import { FileText, MessageSquareText, Paperclip, Send, Smile, X } from "lucide-react";
-import { ACCEPTED_FILES, MAX_FILES, MAX_LENGTH, fileProblem, quickReplies } from "./inbox-utils";
+import { channelOf, fileProblem, textSize } from "./channels";
+import { MAX_FILES, quickReplies } from "./inbox-utils";
 
 const EMOJIS = "😀 😄 😂 😊 😍 🥰 😉 😎 🤔 😅 😢 😮 👍 👎 👏 🙏 🙌 👋 💪 🤝 ❤️ 💙 💯 🔥 ✨ 🎉 🎁 ⭐ ✅ ❌ ⏰ 📅 📍 📞 📦 🚚".split(" ");
 /** Messenger hides "typing…" after about 20 seconds, so it is renewed while the person keeps writing. */
@@ -15,7 +16,8 @@ const panel = "absolute bottom-full z-20 mb-2 rounded-2xl border border-slate-20
 type Picked = { id: number; file: File; preview?: string };
 
 /** Mount with `key={conversationId}`: the text draft is restored from `loadDraft`. */
-export default function Composer({ loadDraft, participantName, pageName, disabled, onDraft, onSend, onTyping }: {
+export default function Composer({ platform, loadDraft, participantName, pageName, disabled, onDraft, onSend, onTyping }: {
+    platform?: string;
     loadDraft: () => string;
     participantName?: string | null;
     pageName?: string;
@@ -25,6 +27,7 @@ export default function Composer({ loadDraft, participantName, pageName, disable
     onTyping: (typing: boolean) => void;
 }) {
     const { message } = App.useApp();
+    const channel = channelOf(platform);
     const [draft, setDraft] = useState(loadDraft);
     const [files, setFiles] = useState<Picked[]>([]);
     const [open, setOpen] = useState<"emoji" | "replies" | null>(null);
@@ -33,7 +36,7 @@ export default function Composer({ loadDraft, participantName, pageName, disable
     const input = useRef<HTMLTextAreaElement>(null);
     const picker = useRef<HTMLInputElement>(null);
     const nextId = useRef(0);
-    /** Set while Messenger is showing "typing…" for us. */
+    /** Set while the person is being shown "typing…". */
     const typingTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
     const latestFiles = useRef<Picked[]>([]);
     const notifyTyping = useRef(onTyping);
@@ -64,9 +67,10 @@ export default function Composer({ loadDraft, participantName, pageName, disable
     const stopTyping = () => { clearTimeout(typingTimer.current); typingTimer.current = undefined; };
 
     const change = (value: string) => {
-        const text = value.slice(0, MAX_LENGTH);
+        const text = value.slice(0, channel.maxLength);
         setDraft(text);
         onDraft(text);
+        if (!channel.typing) return;
         if (!text.trim()) {
             if (typingTimer.current) onTyping(false);
             stopTyping();
@@ -87,7 +91,7 @@ export default function Composer({ loadDraft, participantName, pageName, disable
     const addFiles = (list: FileList | File[]) => {
         const added: Picked[] = [];
         for (const file of Array.from(list)) {
-            const problem = files.length + added.length >= MAX_FILES ? `You can attach up to ${MAX_FILES} files at once.` : fileProblem(file);
+            const problem = files.length + added.length >= MAX_FILES ? `You can attach up to ${MAX_FILES} files at once.` : fileProblem(channel, file);
             if (problem) { message.warning(problem); continue; }
             added.push({ id: ++nextId.current, file, preview: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined });
         }
@@ -100,7 +104,8 @@ export default function Composer({ loadDraft, participantName, pageName, disable
         setFiles((prev) => prev.filter((f) => f.id !== picked.id));
     };
 
-    const canSend = !disabled && (!!draft.trim() || files.length > 0);
+    const size = textSize(channel, draft);
+    const canSend = !disabled && size <= channel.maxLength && (!!draft.trim() || files.length > 0);
     const submit = () => {
         if (!canSend) return;
         onSend(draft.trim(), files.map((f) => f.file));
@@ -153,7 +158,7 @@ export default function Composer({ loadDraft, participantName, pageName, disable
             )}
 
             <div className="flex items-end gap-0.5">
-                <input ref={picker} type="file" multiple hidden accept={ACCEPTED_FILES} aria-label="Attach files" onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = ""; }} />
+                <input ref={picker} type="file" multiple hidden accept={channel.accept} aria-label="Attach files" onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = ""; }} />
                 <button type="button" disabled={disabled} onClick={() => picker.current?.click()} aria-label="Attach photos or files" title="Attach photos or files" className={iconButton}><Paperclip className="h-5 w-5" /></button>
                 <button type="button" disabled={disabled} onClick={() => setOpen(open === "replies" ? null : "replies")} aria-expanded={open === "replies"} aria-label="Quick replies" title="Quick replies" className={iconButton}><MessageSquareText className="h-5 w-5" /></button>
                 <div className="mx-1 flex min-w-0 flex-1 items-end rounded-[20px] bg-slate-100 focus-within:outline-2 focus-within:outline-blue-500 dark:bg-zinc-800">
@@ -161,7 +166,6 @@ export default function Composer({ loadDraft, participantName, pageName, disable
                         ref={input}
                         rows={1}
                         value={draft}
-                        disabled={disabled}
                         onChange={(e) => change(e.target.value)}
                         onPaste={(e) => { if (e.clipboardData.files.length) { e.preventDefault(); addFiles(e.clipboardData.files); } }}
                         onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(); } }}
@@ -173,7 +177,7 @@ export default function Composer({ loadDraft, participantName, pageName, disable
                 </div>
                 <button type="button" onClick={submit} disabled={!canSend} aria-label="Send" title="Send" className={iconButton}><Send className="h-5 w-5 fill-current" /></button>
             </div>
-            {draft.length > MAX_LENGTH - 200 && <p className="mt-1 text-right text-xs text-slate-500 dark:text-zinc-400">{draft.length}/{MAX_LENGTH}</p>}
+            {size > channel.maxLength - 200 && <p className={`mt-1 text-right text-xs ${size > channel.maxLength ? "font-semibold text-red-700 dark:text-red-300" : "text-slate-500 dark:text-zinc-400"}`}>{size > channel.maxLength ? `Too long for ${channel.label}: ` : ""}{size}/{channel.maxLength}</p>}
         </div>
     );
 }

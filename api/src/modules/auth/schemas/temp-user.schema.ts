@@ -24,6 +24,9 @@ export class TempUser {
   @Prop({ required: true })
   otp: string;
 
+  @Prop({ default: 0 })
+  attempts: number;
+
   @Prop({ required: true, unique: true, index: true })
   verificationToken: string;
 

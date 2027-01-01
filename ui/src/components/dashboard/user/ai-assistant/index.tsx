@@ -24,6 +24,7 @@ import {
     TrendingUp,
 } from "lucide-react";
 import { aiApi, getActiveWorkspaceId } from "@/lib/api";
+import { COMPOSER_DRAFT } from "@/lib/session";
 
 interface ChatMessage {
     id: string;
@@ -45,7 +46,7 @@ export default function AiAssistantComponent() {
     const [copiedId, setCopiedId] = useState<string | null>(null);
     const [selectedPreviewMessage, setSelectedPreviewMessage] = useState<ChatMessage | null>(null);
     const [selectedFile, setSelectedFile] = useState<File | null>(null);
-    const [usageStats, setUsageStats] = useState({
+    const [usageStats, setUsageStats] = useState<{ usedTokens: number; monthlyLimit: number | null; remainingTokens: number | null; percentUsed: number; totalGenerations: number; tier: string }>({
         usedTokens: 0,
         monthlyLimit: 100000,
         remainingTokens: 100000,
@@ -204,7 +205,7 @@ export default function AiAssistantComponent() {
 
     const handleUseInComposer = (text: string) => {
         if (typeof window !== "undefined") {
-            sessionStorage.setItem("creator_composer_draft", text);
+            sessionStorage.setItem(COMPOSER_DRAFT, text);
         }
         router.push("/user/create-post");
     };
@@ -247,7 +248,7 @@ export default function AiAssistantComponent() {
                     <div className="space-y-1">
                         <div className="flex items-center justify-between gap-3 text-xs font-bold text-slate-700">
                             <span>Token Quota ({usageStats.tier})</span>
-                            <span className="text-purple-700 font-mono">{usageStats.usedTokens.toLocaleString()} / {usageStats.monthlyLimit.toLocaleString()}</span>
+                            <span className="text-purple-700 font-mono">{usageStats.usedTokens.toLocaleString()} / {usageStats.monthlyLimit?.toLocaleString() ?? 'Unlimited'}</span>
                         </div>
                         <div className="w-48 h-2 bg-purple-200 rounded-full overflow-hidden">
                             <div

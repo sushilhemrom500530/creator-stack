@@ -1,12 +1,24 @@
-import { Injectable, Logger, BadRequestException } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import {
-  WhatsAppMessageResponse,
-  WhatsAppTemplatesResponse,
-  WhatsAppPhoneNumbersResponse,
-  WhatsAppTemplate,
-  WhatsAppPhoneNumber,
-} from './whatsapp.types';
+import { PlatformError, jsonRequest, platformRequest } from '../../providers/social/shared/platform-http';
+import type { WhatsAppMediaType } from '../inbox/channels';
+import { WhatsAppMessageResponse, WhatsAppPhoneNumber, WhatsAppTemplate } from './whatsapp.types';
+
+const LABEL = 'WhatsApp';
+/** Files are only fetched, with the account's token, from Meta's own servers. */
+const MEDIA_HOSTS = /(^|\.)(fbsbx\.com|facebook\.com|fbcdn\.net|whatsapp\.net)$/i;
+const MAX_TEMPLATE_PAGES = 5;
+
+/** What to tell people for the failures they can act on. https://developers.facebook.com/docs/whatsapp/cloud-api/support/error-codes */
+const FRIENDLY: Record<string, string> = {
+  '131047': 'More than 24 hours have passed since this person last wrote. Send an approved template instead.',
+  '131026': 'WhatsApp could not deliver this message. The number may not use WhatsApp, or the person has not accepted its latest terms.',
+  '131051': 'WhatsApp does not support this type of message.',
+  '131053': 'WhatsApp could not process this file. Try another format.',
+  '132001': 'This template does not exist in the chosen language, or is not approved yet.',
+  '132000': 'The number of values does not match the template.',
+};
+export const whatsAppErrorText = (code: string | number | undefined, fallback: string): string => FRIENDLY[String(code)] || fallback;
 
 @Injectable()
 export class WhatsAppClient {
@@ -14,219 +26,88 @@ export class WhatsAppClient {
 
   constructor(private readonly configService: ConfigService) {}
 
-  private getGraphApiUrl(): string {
+  private async graph<T>(path: string, token: string, body?: unknown): Promise<T> {
     const version = this.configService.get<string>('social.meta.graphVersion') || 'v21.0';
-    return `https://graph.facebook.com/${version}`;
+    try {
+      return (await platformRequest<T>(LABEL, `https://graph.facebook.com/${version}/${path}`, jsonRequest(token, body))).data;
+    } catch (error) {
+      if (!(error instanceof PlatformError)) throw error;
+      this.logger.warn(`WhatsApp request failed (status ${error.httpStatus}, code ${error.code}).`);
+      // Graph answers 400 or 401 with code 190 for a token that no longer works.
+      if (error.code === '190' || error.requiresReauth) {
+        throw new PlatformError('The WhatsApp access token has expired or was removed. Connect the number again with a new token.', { status: error.httpStatus, code: error.code, requiresReauth: true });
+      }
+      throw new PlatformError(whatsAppErrorText(error.code, error.message), { status: error.httpStatus, code: error.code, transient: error.transient });
+    }
   }
 
-  /**
-   * Sends a direct text message via WhatsApp Cloud API.
-   */
-  async sendTextMessage(
-    phoneNumberId: string,
-    accessToken: string,
-    to: string,
-    body: string,
-    previewUrl: boolean = false,
-  ): Promise<WhatsAppMessageResponse> {
-    const url = `${this.getGraphApiUrl()}/${phoneNumberId}/messages`;
-
-    const payload = {
-      messaging_product: 'whatsapp',
-      recipient_type: 'individual',
-      to: to.replace(/\D/g, ''), // E.164 clean format
-      type: 'text',
-      text: {
-        preview_url: previewUrl,
-        body,
-      },
-    };
-
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(payload),
+  private send(phoneNumberId: string, token: string, to: string, type: string, content: unknown) {
+    return this.graph<WhatsAppMessageResponse>(`${phoneNumberId}/messages`, token, {
+      messaging_product: 'whatsapp', recipient_type: 'individual', to, type, [type]: content,
     });
-
-    const data = await response.json();
-
-    if (!response.ok || data.error) {
-      this.logger.error(`WhatsApp sendTextMessage failed: ${JSON.stringify(data.error || data)}`);
-      throw new BadRequestException(data.error?.message || 'Failed to send WhatsApp text message.');
-    }
-
-    return data as WhatsAppMessageResponse;
   }
 
-  /**
-   * Sends a media message (image, video, document, audio) via WhatsApp Cloud API.
-   */
-  async sendMediaMessage(
-    phoneNumberId: string,
-    accessToken: string,
-    to: string,
-    mediaType: 'image' | 'video' | 'document' | 'audio',
-    mediaUrl: string,
-    caption?: string,
-    filename?: string,
-  ): Promise<WhatsAppMessageResponse> {
-    const url = `${this.getGraphApiUrl()}/${phoneNumberId}/messages`;
-
-    const mediaObject: Record<string, any> = { link: mediaUrl };
-    if (caption && (mediaType === 'image' || mediaType === 'video' || mediaType === 'document')) {
-      mediaObject.caption = caption;
-    }
-    if (filename && mediaType === 'document') {
-      mediaObject.filename = filename;
-    }
-
-    const payload = {
-      messaging_product: 'whatsapp',
-      recipient_type: 'individual',
-      to: to.replace(/\D/g, ''),
-      type: mediaType,
-      [mediaType]: mediaObject,
-    };
-
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(payload),
-    });
-
-    const data = await response.json();
-
-    if (!response.ok || data.error) {
-      this.logger.error(`WhatsApp sendMediaMessage failed: ${JSON.stringify(data.error || data)}`);
-      throw new BadRequestException(data.error?.message || `Failed to send WhatsApp ${mediaType} message.`);
-    }
-
-    return data as WhatsAppMessageResponse;
+  sendTextMessage(phoneNumberId: string, token: string, to: string, body: string, previewUrl = false) {
+    return this.send(phoneNumberId, token, to, 'text', { preview_url: previewUrl, body });
   }
 
-  /**
-   * Sends a pre-approved WhatsApp Business Message Template.
-   */
-  async sendTemplateMessage(
-    phoneNumberId: string,
-    accessToken: string,
-    to: string,
-    templateName: string,
-    languageCode: string = 'en_US',
-    components?: any[],
-  ): Promise<WhatsAppMessageResponse> {
-    const url = `${this.getGraphApiUrl()}/${phoneNumberId}/messages`;
-
-    const templatePayload: Record<string, any> = {
-      name: templateName,
-      language: { code: languageCode },
-    };
-
-    if (components && components.length > 0) {
-      templatePayload.components = components;
-    }
-
-    const payload = {
-      messaging_product: 'whatsapp',
-      recipient_type: 'individual',
-      to: to.replace(/\D/g, ''),
-      type: 'template',
-      template: templatePayload,
-    };
-
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(payload),
+  sendMediaMessage(phoneNumberId: string, token: string, to: string, type: WhatsAppMediaType, link: string, caption?: string, filename?: string) {
+    return this.send(phoneNumberId, token, to, type, {
+      link,
+      ...(caption && type !== 'audio' ? { caption } : {}),
+      ...(filename && type === 'document' ? { filename } : {}),
     });
-
-    const data = await response.json();
-
-    if (!response.ok || data.error) {
-      this.logger.error(`WhatsApp sendTemplateMessage failed: ${JSON.stringify(data.error || data)}`);
-      throw new BadRequestException(data.error?.message || 'Failed to send WhatsApp template message.');
-    }
-
-    return data as WhatsAppMessageResponse;
   }
 
-  /**
-   * Retrieves approved WhatsApp message templates for a WABA (WhatsApp Business Account).
-   */
-  async getMessageTemplates(wabaId: string, accessToken: string): Promise<WhatsAppTemplate[]> {
-    const url = `${this.getGraphApiUrl()}/${wabaId}/message_templates?limit=100`;
-
-    const response = await fetch(url, {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-      },
-    });
-
-    const data: WhatsAppTemplatesResponse = await response.json();
-
-    if (!response.ok || (data as any).error) {
-      const err = (data as any).error;
-      this.logger.warn(`Failed to fetch WhatsApp templates: ${JSON.stringify(err || data)}`);
-      return [];
-    }
-
-    return data.data || [];
+  sendTemplateMessage(phoneNumberId: string, token: string, to: string, name: string, language: string, components: unknown[]) {
+    return this.send(phoneNumberId, token, to, 'template', { name, language: { code: language }, ...(components.length ? { components } : {}) });
   }
 
-  /**
-   * Retrieves phone numbers registered under the WhatsApp Business Account.
-   */
-  async getPhoneNumbers(wabaId: string, accessToken: string): Promise<WhatsAppPhoneNumber[]> {
-    const url = `${this.getGraphApiUrl()}/${wabaId}/phone_numbers`;
-
-    const response = await fetch(url, {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-      },
-    });
-
-    const data: WhatsAppPhoneNumbersResponse = await response.json();
-
-    if (!response.ok || (data as any).error) {
-      const err = (data as any).error;
-      this.logger.warn(`Failed to fetch WhatsApp phone numbers: ${JSON.stringify(err || data)}`);
-      return [];
+  /** Every template of the business account, whatever its review status. */
+  async getMessageTemplates(wabaId: string, token: string): Promise<WhatsAppTemplate[]> {
+    const templates: WhatsAppTemplate[] = [];
+    let after: string | undefined;
+    for (let page = 0; page < MAX_TEMPLATE_PAGES; page++) {
+      const result = await this.graph<{ data?: WhatsAppTemplate[]; paging?: { next?: string; cursors?: { after?: string } } }>(
+        `${wabaId}/message_templates?limit=100${after ? `&after=${encodeURIComponent(after)}` : ''}`, token);
+      templates.push(...(result.data || []));
+      after = result.paging?.next ? result.paging.cursors?.after : undefined;
+      if (!after) break;
     }
-
-    return data.data || [];
+    return templates;
   }
 
-  /**
-   * Marks an incoming WhatsApp message as read.
-   */
-  async markAsRead(phoneNumberId: string, accessToken: string, messageId: string): Promise<boolean> {
-    const url = `${this.getGraphApiUrl()}/${phoneNumberId}/messages`;
+  async getPhoneNumbers(wabaId: string, token: string): Promise<WhatsAppPhoneNumber[]> {
+    return (await this.graph<{ data?: WhatsAppPhoneNumber[] }>(`${wabaId}/phone_numbers?fields=id,verified_name,display_phone_number,quality_rating&limit=100`, token)).data || [];
+  }
 
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        messaging_product: 'whatsapp',
-        status: 'read',
-        message_id: messageId,
-      }),
+  /** Asks WhatsApp to deliver this business account's messages to our webhook. */
+  async subscribe(wabaId: string, token: string): Promise<boolean> {
+    return (await this.graph<{ success?: boolean }>(`${wabaId}/subscribed_apps`, token, {})).success === true;
+  }
+
+  /** Shows the blue ticks for this message and everything before it. */
+  async markAsRead(phoneNumberId: string, token: string, messageId: string): Promise<boolean> {
+    return (await this.graph<{ success?: boolean }>(`${phoneNumberId}/messages`, token, {
+      messaging_product: 'whatsapp', status: 'read', message_id: messageId,
+    })).success === true;
+  }
+
+  /** Opens a received file. Its address is private and short-lived, so it is streamed rather than shared. */
+  async openMedia(mediaId: string, token: string): Promise<{ body: ReadableStream<Uint8Array>; mimeType: string; size?: number }> {
+    const gone = new PlatformError('This file is no longer available from WhatsApp.');
+    const media = await this.graph<{ url?: string; mime_type?: string; file_size?: number }>(encodeURIComponent(mediaId), token).catch((error) => {
+      throw error?.requiresReauth || error?.transient ? error : gone;
     });
-
-    const data = await response.json();
-    return data.success === true;
+    let url: URL;
+    try {
+      url = new URL(media.url || '');
+    } catch {
+      throw gone;
+    }
+    if (url.protocol !== 'https:' || !MEDIA_HOSTS.test(url.hostname)) throw gone;
+    const response = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(120_000) }).catch(() => null);
+    if (!response?.ok || !response.body) throw gone;
+    return { body: response.body, mimeType: media.mime_type || 'application/octet-stream', size: media.file_size };
   }
 }

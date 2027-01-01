@@ -13,8 +13,11 @@ import {
     AlertTriangle,
     Clock,
     CloudDownload,
+    FileText,
+    Inbox as InboxIcon,
+    SquarePen,
 } from "lucide-react";
-import { FaFacebookMessenger } from "react-icons/fa6";
+
 import {
     inboxApi,
     uploadsApi,
@@ -24,7 +27,10 @@ import {
     InboxConversation,
 } from "@/lib/api";
 import { Select } from "@/components/reuseable/form-controls";
+import { ChannelIcon, channelOf } from "./channels";
+import CommentsView from "./comments";
 import Composer from "./composer";
+import TemplateDialog from "./template-dialog";
 import MessageList, { Avatar } from "./message-list";
 import { UiMessage, attachmentKind, firstName, listTime, replyWindowLeft } from "./inbox-utils";
 
@@ -84,6 +90,9 @@ function InboxInner() {
     const currentThread = useRef(activeId);
     const selectedAccount = accounts.find((account) => account._id === accountFilter);
     const personal = selectedAccount?.connectionType === "profile";
+    const showComments = searchParams.get("view") === "comments";
+    /** Open template dialog: for a conversation, or for a new number when `null`. */
+    const [templateFor, setTemplateFor] = useState<InboxConversation | null | undefined>(undefined);
 
     // Follow ?conversation= changes (e.g. clicking a notification while already on this page).
     const urlConversation = searchParams.get("conversation");
@@ -125,7 +134,8 @@ function InboxInner() {
                 setAccounts(res.accounts);
                 setTotalPages(res.meta.totalPages);
                 if (accountFilter !== "all" && !res.accounts.some((a) => a._id === accountFilter) && res.accounts.length) {
-                    setAccountFilter(currentThread.current ? "all" : (res.accounts.find((a) => a.connectionType === "page") || res.accounts[0])._id);
+                    const usable = res.accounts.filter((a) => a.connectionType === "page");
+                    setAccountFilter(currentThread.current || usable.length > 1 ? "all" : (usable[0] || res.accounts[0])._id);
                 }
             } catch (error) {
                 if (requestId === listRequest.current) setListError(error instanceof Error ? error.message : "Could not load conversations.");
@@ -271,7 +281,7 @@ function InboxInner() {
         try {
             let mediaId = item.mediaId;
             if (item.file && !mediaId) {
-                const media = await uploadsApi.uploadCloudinary(item.file, workspaceId, { onProgress: (progress) => patchOutbox(id, { progress }) });
+                const media = await uploadsApi.upload(item.file, workspaceId, { onProgress: (progress) => patchOutbox(id, { progress }) });
                 mediaId = media._id;
                 patchOutbox(id, { mediaId });
             }
@@ -310,8 +320,10 @@ function InboxInner() {
         enqueue(id);
     };
 
-    const syncFromFacebook = async () => {
-        const targets = accounts.filter((a) => a.connectionType === "page" && (accountFilter === "all" || a._id === accountFilter));
+    /** WhatsApp offers no history; the other platforms can hand over older conversations. */
+    const canImport = (a: InboxAccount) => a.connectionType === "page" && channelOf(a.platform).history;
+    const importHistory = async () => {
+        const targets = accounts.filter((a) => canImport(a) && (accountFilter === "all" || a._id === accountFilter));
         if (targets.length === 0) return;
         setSyncing(true);
         try {
@@ -327,7 +339,7 @@ function InboxInner() {
                     if (after) seen.add(after);
                 } while (after);
             }
-            message.success(imported > 0 ? `Imported ${imported} message${imported > 1 ? "s" : ""} from Facebook` : "Inbox is up to date");
+            message.success(imported > 0 ? `Imported ${imported} message${imported > 1 ? "s" : ""}` : "Inbox is up to date");
             await refreshList.current(true);
             if (currentThread.current) await loadThread(currentThread.current, true);
         } catch (error: any) {
@@ -378,25 +390,25 @@ function InboxInner() {
         };
     }, [workspaceId, visible, loadThread]);
 
-    const pageId = selectedAccount?.connectionType === "page" && selectedAccount.status === "active" ? selectedAccount._id : "";
+    const syncIds = accounts.filter((a) => canImport(a) && a.status === "active" && (accountFilter === "all" || a._id === accountFilter)).map((a) => a._id).join(",");
     const [syncError, setSyncError] = useState("");
     useEffect(() => {
         setSyncError("");
-        if (!pageId || !visible) return;
+        if (!syncIds || !visible) return;
         let cancelled = false;
         let busy = false;
         const refreshPage = async () => {
             if (busy) return;
             busy = true;
             try {
-                await inboxApi.syncAccount(pageId);
+                for (const id of syncIds.split(",")) await inboxApi.syncAccount(id);
                 if (!cancelled) {
                     setSyncError("");
                     await refreshList.current(true);
                     if (currentThread.current) await loadThread(currentThread.current, true);
                 }
             } catch (error) {
-                if (!cancelled) setSyncError(error instanceof Error ? error.message : "Could not sync Facebook messages.");
+                if (!cancelled) setSyncError(error instanceof Error ? error.message : "Could not check for new messages.");
             } finally {
                 busy = false;
             }
@@ -404,24 +416,29 @@ function InboxInner() {
         void refreshPage();
         const timer = setInterval(refreshPage, 60_000);
         return () => { cancelled = true; clearInterval(timer); };
-    }, [pageId, visible, loadThread]);
+    }, [syncIds, visible, loadThread]);
 
     const accountIssues = useMemo(() => accounts.filter((a) => a.connectionType === "page" && (!selectedAccount || selectedAccount._id === a._id) && (!a.messagingEnabled || a.messagingIssue)), [accounts, selectedAccount]);
     const totalUnread = conversations.reduce((sum, c) => sum + (c.unreadCount || 0), 0);
     const windowLeft = replyWindowLeft(activeConversation?.lastInboundAt);
     const thread = [...messages, ...outbox.filter((m) => m.conversationId === activeId)];
     const pageName = accounts.find((a) => a._id === activeConversation?.socialAccountId)?.accountName;
-    const customer = activeConversation?.participantName || "Facebook user";
+    // The list already knows the channel while the conversation itself is still loading.
+    const platform = activeConversation?.platform || conversations.find((c) => c._id === activeId)?.platform;
+    const channel = channelOf(platform);
+    const customer = activeConversation?.participantName || channel.person;
+    const whatsappAccounts = accounts.filter((a) => a.platform === "whatsapp" && a.status === "active");
+    const hasUsable = accounts.some((a) => a.connectionType === "page");
 
     // ── Render ──
-    if (!listLoading && !listError && accounts.length === 0) {
+    if (!showComments && !listLoading && !listError && accounts.length === 0) {
         return (
             <div className="card p-10 text-center space-y-3 max-w-xl mx-auto mt-6">
-                <FaFacebookMessenger className="w-10 h-10 mx-auto text-blue-600" />
-                <h1 className="text-lg font-bold text-slate-800 dark:text-zinc-100">Connect a Facebook Page to use the Inbox</h1>
-                <p className="text-sm text-slate-500 dark:text-zinc-400">Messages people send to your Page on Messenger will appear here, and you can reply without leaving the dashboard.</p>
+                <InboxIcon className="w-10 h-10 mx-auto text-primary" />
+                <h1 className="text-lg font-bold text-slate-800 dark:text-zinc-100">Connect an account to use the Inbox</h1>
+                <p className="text-sm text-slate-500 dark:text-zinc-400">Messages people send to your Facebook Page, Instagram or WhatsApp number will appear here, and you can reply without leaving the dashboard.</p>
                 <Link href="/user/connected-accounts" className="btn inline-flex px-5 py-2.5 rounded-xl bg-primary text-white text-sm font-semibold">
-                    Connect Facebook Page
+                    Connect an account
                 </Link>
             </div>
         );
@@ -429,21 +446,30 @@ function InboxInner() {
 
     return (
         <div className="space-y-4">
-            <div className={`card p-5 ${activeId ? "hidden md:flex" : "flex"} flex-col sm:flex-row sm:items-center sm:justify-between gap-3`}>
+            <div className={`card p-5 ${(showComments ? searchParams.get("post") : activeId) ? "hidden md:flex" : "flex"} flex-col sm:flex-row sm:items-center sm:justify-between gap-3`}>
                 <div>
                     <h1 className="text-xl font-bold text-slate-800 dark:text-zinc-100 flex items-center gap-2">
-                        <FaFacebookMessenger className="w-6 h-6 text-blue-600" /> Messenger inbox
+                        <InboxIcon className="w-6 h-6 text-primary" /> Inbox
                         {totalUnread > 0 && (
                             <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-primary text-white">{totalUnread} unread</span>
                         )}
                     </h1>
-                    <p className="text-slate-500 dark:text-zinc-400 text-sm mt-0.5">Facebook Messenger conversations with your Pages</p>
-                    <p role="status" className="text-xs text-slate-500 dark:text-zinc-400 mt-1 flex items-center gap-1.5"><span className={`h-2 w-2 rounded-full ${live ? "bg-emerald-500" : "bg-amber-400"}`} />{live ? "Live updates connected" : "Connecting live updates; auto-refresh active"}</p>
+                    <div role="group" aria-label="Inbox view" className="mt-2.5 inline-flex rounded-xl bg-slate-100 p-1 dark:bg-zinc-800">
+                        {[{ label: "Messages", on: !showComments, href: "/user/inbox" }, { label: "Comments", on: showComments, href: "/user/inbox?view=comments" }].map((view) => (
+                            <button key={view.label} type="button" aria-pressed={view.on} onClick={() => { if (view.on) return; currentThread.current = null; setActiveId(null); router.replace(view.href, { scroll: false }); }} className={`cursor-pointer rounded-lg px-4 py-1.5 text-sm font-semibold ${view.on ? "bg-white text-slate-900 shadow-sm dark:bg-zinc-950 dark:text-zinc-100" : "text-slate-600 dark:text-zinc-300"}`}>{view.label}</button>
+                        ))}
+                    </div>
+                    <p hidden={showComments} role="status" className="text-xs text-slate-500 dark:text-zinc-400 mt-1 flex items-center gap-1.5"><span className={`h-2 w-2 rounded-full ${live ? "bg-emerald-500" : "bg-amber-400"}`} />{live ? "Live updates connected" : "Connecting live updates; auto-refresh active"}</p>
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
+                {!showComments && <div className="flex flex-wrap items-center gap-2">
+                    {whatsappAccounts.length > 0 && (
+                        <button type="button" onClick={() => setTemplateFor(null)} className="btn flex items-center gap-1.5 rounded-xl bg-primary px-3 py-2 text-xs font-semibold text-white">
+                            <SquarePen className="h-4 w-4" />New WhatsApp message
+                        </button>
+                    )}
                     {accounts.length > 0 && (
                         <Select
-                            aria-label="Facebook inbox account"
+                            aria-label="Inbox account"
                             value={accountFilter}
                             onChange={(event) => {
                                 listRequest.current++;
@@ -455,31 +481,45 @@ function InboxInner() {
                                 setPage(1);
                             }}
                         >
-                            {!accountFilter && <option value="">Choose a Facebook account</option>}
-                            {(accounts.filter((a) => a.connectionType === "page").length > 1 || accountFilter === "all") && <option value="all">All Pages</option>}
-                            {accounts.map((a) => <option key={a._id} value={a._id}>{a.accountName} · {a.connectionType === "profile" ? "Personal profile" : "Page"}</option>)}
+                            {!accountFilter && <option value="">Choose an account</option>}
+                            {(accounts.filter((a) => a.connectionType === "page").length > 1 || accountFilter === "all") && <option value="all">All accounts</option>}
+                            {accounts.map((a) => <option key={a._id} value={a._id}>{a.accountName} · {a.connectionType === "profile" ? "Personal profile" : channelOf(a.platform).label}</option>)}
                         </Select>
                     )}
-                    {!personal && accounts.some((a) => a.connectionType === "page") && (
+                    {!personal && accounts.some((a) => canImport(a) && (accountFilter === "all" || a._id === accountFilter)) && (
                         <button
-                            onClick={syncFromFacebook}
+                            onClick={importHistory}
                             disabled={syncing}
-                            title="Import available conversation history from Facebook"
+                            title="Import older conversations from Facebook and Instagram"
                             className="btn flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-200 text-xs font-semibold disabled:opacity-60"
                         >
                             {syncing ? <RefreshCw className="w-4 h-4 animate-spin" /> : <CloudDownload className="w-4 h-4" />}
-                            Sync from Facebook
+                            Import older messages
                         </button>
                     )}
-                </div>
+                </div>}
             </div>
 
-            {(listError || syncError) && (
+            {templateFor !== undefined && (
+                <TemplateDialog
+                    accounts={templateFor ? whatsappAccounts.filter((a) => a._id === templateFor.socialAccountId) : whatsappAccounts}
+                    conversation={templateFor && { _id: templateFor._id, name: templateFor.participantName || "this person" }}
+                    onClose={() => setTemplateFor(undefined)}
+                    onSent={(id) => {
+                        setTemplateFor(undefined);
+                        message.success("The message was sent.");
+                        void refreshList.current(true);
+                        if (id === activeId) void loadThread(id, true);
+                        else selectConversation(id);
+                    }}
+                />
+            )}
+            {!showComments && (listError || syncError) && (
                 <div role="alert" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-500/10 dark:text-amber-200">
                     {listError || syncError} {listError && <button onClick={() => loadConversations()} className="underline">Try again</button>}
                 </div>
             )}
-            {accountIssues.length > 0 && (
+            {!showComments && accountIssues.length > 0 && (
                 <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200 flex items-start gap-2">
                     <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                     <div>
@@ -490,7 +530,7 @@ function InboxInner() {
                 </div>
             )}
 
-            {personal ? (
+            {showComments ? <CommentsView workspaceId={workspaceId} /> : personal ? (
                 <div className="card flex flex-col items-center text-center gap-3 px-5 py-12">
                     <Avatar name={selectedAccount.accountName} url={selectedAccount.profilePictureUrl} size={56} />
                     <h2 className="font-semibold">{selectedAccount.accountName}</h2>
@@ -528,7 +568,7 @@ function InboxInner() {
                                 <MessageCircle className="w-8 h-8 mx-auto text-slate-300" />
                                 <p className="text-sm font-semibold text-slate-600 dark:text-zinc-300">{debouncedSearch ? "No matches" : unreadOnly ? "You're all caught up" : "No conversations yet"}</p>
                                 {!debouncedSearch && !unreadOnly && (
-                                    <p className="text-xs">When someone messages your Page, it shows up here. Use “Sync from Facebook” to import existing chats.</p>
+                                    <p className="text-xs">{hasUsable ? "When someone writes to you, it shows up here." : "Connect an account to receive messages."}</p>
                                 )}
                             </div>
                         ) : (
@@ -546,7 +586,7 @@ function InboxInner() {
                                         <div className="min-w-0 flex-1">
                                             <div className="flex items-center justify-between gap-2">
                                                 <span className={`text-sm truncate ${unread ? "font-bold text-slate-900 dark:text-zinc-100" : "font-medium text-slate-700 dark:text-zinc-200"}`}>
-                                                    {c.participantName || "Facebook user"}
+                                                    {c.participantName || channelOf(c.platform).person}
                                                 </span>
                                                 <span className="text-[11px] text-slate-500 dark:text-zinc-400 shrink-0">{listTime(c.lastMessageAt)}</span>
                                             </div>
@@ -562,7 +602,7 @@ function InboxInner() {
                                                 )}
                                             </div>
                                             {accounts.length > 1 && c.account && (
-                                                <span className="text-[10px] text-slate-500 dark:text-zinc-400 truncate block mt-0.5">via {c.account.accountName}</span>
+                                                <span className="mt-0.5 flex items-center gap-1 text-[11px] text-slate-500 dark:text-zinc-400"><ChannelIcon platform={c.platform} className="h-3 w-3" /><span className="truncate">{c.account.accountName}</span></span>
                                             )}
                                         </div>
                                     </button>
@@ -583,9 +623,8 @@ function InboxInner() {
                 <div className={`flex flex-col min-h-0 ${activeId ? "flex" : "hidden md:flex"}`}>
                     {!activeId ? (
                         <div className="flex-1 flex flex-col items-center justify-center text-slate-500 dark:text-zinc-400 gap-2 p-8 text-center">
-                            <FaFacebookMessenger className="w-10 h-10 text-slate-300" />
+                            <MessageCircle className="w-10 h-10 text-slate-300 dark:text-zinc-600" />
                             <p className="text-sm font-semibold text-slate-600 dark:text-zinc-300">Select a conversation</p>
-                            <p className="text-xs">Messages people send to your Facebook Page appear here.</p>
                         </div>
                     ) : (
                         <>
@@ -595,9 +634,10 @@ function InboxInner() {
                                 </button>
                                 <Avatar name={activeConversation?.participantName} url={activeConversation?.participantAvatarUrl} size={36} />
                                 <div className="min-w-0">
-                                    <p className="text-sm font-bold text-slate-800 dark:text-zinc-100 truncate">{activeConversation?.participantName || "Facebook user"}</p>
+                                    <p className="text-sm font-bold text-slate-800 dark:text-zinc-100 truncate">{customer}</p>
                                     <p className="text-[11px] text-slate-500 dark:text-zinc-400 flex items-center gap-1">
-                                        <FaFacebookMessenger className="w-3 h-3" /> Messenger
+                                        <ChannelIcon platform={platform} className="h-3 w-3" /> {channel.label}
+                                        {activeConversation?.platform === "whatsapp" && /^\d+$/.test(activeConversation.participantId) && ` · +${activeConversation.participantId}`}
                                         {windowLeft && <span className="flex items-center gap-1 ml-2"><Clock className="w-3 h-3" />{windowLeft}</span>}
                                     </p>
                                 </div>
@@ -619,10 +659,10 @@ function InboxInner() {
                                                 <div className="flex flex-col items-center gap-1 pb-2 pt-8 text-center">
                                                     <Avatar name={activeConversation.participantName} url={activeConversation.participantAvatarUrl} size={72} />
                                                     <p className="mt-2 font-semibold text-slate-900 dark:text-zinc-100">{customer}</p>
-                                                    <p className="text-sm text-slate-500 dark:text-zinc-400">{thread.length ? `Messaging ${pageName || "your Page"} on Messenger` : "No messages in this conversation yet."}</p>
+                                                    <p className="text-sm text-slate-500 dark:text-zinc-400">{thread.length ? `Messaging ${pageName || "you"} on ${channel.label}` : "No messages in this conversation yet."}</p>
                                                 </div>
                                             )}
-                                            <MessageList messages={thread} participant={{ name: activeConversation?.participantName, url: activeConversation?.participantAvatarUrl }} onRetry={retry} onDiscard={discard} />
+                                            <MessageList platform={activeConversation?.platform} messages={thread} participant={{ name: activeConversation?.participantName, url: activeConversation?.participantAvatarUrl }} onRetry={retry} onDiscard={discard} />
                                         </>
                                     )}
                                 </div>
@@ -638,11 +678,17 @@ function InboxInner() {
                                 {!canReply && !threadLoading ? (
                                     <div className="m-3 flex items-start gap-2 rounded-xl bg-slate-100 p-3 text-sm text-slate-600 dark:bg-zinc-800 dark:text-zinc-300">
                                         <Clock className="mt-0.5 h-4 w-4 shrink-0" />
-                                        <span>Facebook lets Pages reply within 24 hours of a person&apos;s last message. You can write to {firstName(activeConversation?.participantName) || "them"} again as soon as they message you.</span>
+                                        <div>
+                                            <p>{channel.windowClosed} You can write to {firstName(activeConversation?.participantName) || "them"} again as soon as they message you{activeConversation?.platform === "whatsapp" ? ", or send an approved template now" : ""}.</p>
+                                            {activeConversation?.platform === "whatsapp" && whatsappAccounts.some((a) => a._id === activeConversation.socialAccountId) && (
+                                                <button type="button" onClick={() => setTemplateFor(activeConversation)} className="mt-2 flex cursor-pointer items-center gap-1.5 rounded-xl bg-primary px-3 py-1.5 font-semibold text-white"><FileText className="h-4 w-4" />Send a template</button>
+                                            )}
+                                        </div>
                                     </div>
                                 ) : (
                                     <Composer
                                         key={activeId}
+                                        platform={platform}
                                         loadDraft={() => drafts.current[activeId] || ""}
                                         participantName={activeConversation?.participantName}
                                         pageName={pageName}

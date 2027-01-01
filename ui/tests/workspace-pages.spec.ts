@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { signIn, testUser } from './session';
 
 const workspaceId = '111111111111111111111111';
 const facebookId = '222222222222222222222222';
@@ -77,8 +78,8 @@ test('calendar preview uses only the selected account copy, media and target sta
 });
 
 test.beforeEach(async ({ page }) => {
+    await signIn(page);
     await page.addInitScript(({ workspaceId }) => {
-        localStorage.setItem('token', 'browser-test-token');
         localStorage.setItem('active_workspace_id', workspaceId);
         localStorage.setItem('home-theme', 'light');
     }, { workspaceId });
@@ -96,6 +97,9 @@ test.beforeEach(async ({ page }) => {
                 upcoming: [], activity: [] });
         }
         if (path.endsWith('/analytics/account-metrics')) return json({ followers: url.searchParams.get('accountId') === facebookId ? 1234 : 789, pageLikes: 800, views: 930, likes: 45, comments: 12, shares: 8, engagements: 65, clicks: null, reach: null, fetchedAt: now.toISOString(), note: '' });
+        if (path.endsWith('/analytics/best-times')) return json({ analyzedPosts: 2, neededPosts: 10, times: [] });
+        if (path.endsWith('/analytics/audience')) return json({ countries: [], note: 'No location data yet.' });
+        if (path.endsWith('/analytics/sentiment')) return json({ report: null });
         if (path.endsWith('/social-accounts')) return json(accounts.map((a) => ({ ...a, _id: a.id, accountName: a.name })));
         if (path.endsWith('/posts/calendar')) return json({ entries: [
             { _id: 'scheduled-1', calendarAt: date, preview: 'Launch day announcement', status: 'scheduled', platforms: ['facebook'], accountIds: [facebookId], userId: null, isMine: true },
@@ -104,7 +108,7 @@ test.beforeEach(async ({ page }) => {
         if (path.endsWith('/notifications/events')) return route.fulfill({ status: 503, body: '' });
         if (path.endsWith('/notifications/unread-count')) return json({ unreadCount: 0 });
         if (path.endsWith('/notifications')) return route.fulfill({ json: { data: [], meta: { total: 0 } } });
-        if (path.endsWith('/auth/me')) return json({ _id: 'user', name: 'Workspace tester', email: 'tester@example.invalid', role: 'user' });
+        if (path.endsWith('/users/me')) return json(testUser);
         return json([]);
     });
 });

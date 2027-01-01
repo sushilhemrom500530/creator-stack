@@ -13,6 +13,8 @@ import { Media, MediaDocument } from './schemas/media.schema';
 import { CloudinaryStorageProvider } from './storage/cloudinary.storage';
 import { S3StorageProvider } from './storage/s3.storage';
 import { Workspace, WorkspaceDocument } from '../workspaces/schemas/workspace.schema';
+import { assertWorkspaceCapability, WorkspaceCapability } from '../workspaces/utils/workspace-access.util';
+import { contentMatchesType, isAllowedType } from './file-content.util';
 import { Post, PostDocument, PostStatus } from '../posts/schemas/post.schema';
 import { SocialAccount, SocialAccountDocument, SocialPlatform } from '../social-accounts/schemas/social-account.schema';
 
@@ -44,32 +46,8 @@ export function resolveUploadFolder(workspaceId: string, requested?: string | nu
 @Injectable()
 export class UploadsService {
   private readonly logger = new Logger(UploadsService.name);
-  private readonly defaultAllowedMimes = [
-    'image/jpeg',
-    'image/png',
-    'image/webp',
-    'image/gif',
-    'video/mp4',
-    'video/quicktime',
-    'video/webm',
-    'video/x-m4v',
-    'application/pdf',
-    'audio/mpeg',
-    'audio/mp4',
-    'audio/wav',
-    'audio/x-wav',
-    'audio/ogg',
-    'text/plain',
-    'text/csv',
-    'application/msword',
-    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-    'application/vnd.ms-excel',
-    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-    'application/vnd.ms-powerpoint',
-    'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-    'application/zip',
-  ];
   private readonly defaultMaxSize = MAX_UPLOAD_BYTES;
+  private readonly defaultProvider: 'cloudinary' | 's3' = process.env.MEDIA_STORAGE === 's3' ? 's3' : 'cloudinary';
 
   constructor(
     @InjectModel(Media.name) private readonly mediaModel: Model<MediaDocument>,
@@ -80,7 +58,7 @@ export class UploadsService {
     @InjectModel(SocialAccount.name) private readonly accounts: Model<SocialAccountDocument>,
   ) {}
 
-  private async verifyWorkspaceAccess(workspaceId: string, userId: string): Promise<WorkspaceDocument> {
+  private async verifyWorkspaceAccess(workspaceId: string, userId: string, capability: WorkspaceCapability = 'view'): Promise<WorkspaceDocument> {
     if (!workspaceId || !Types.ObjectId.isValid(workspaceId)) {
       throw new BadRequestException('A valid workspace is required. Please reload the page and try again.');
     }
@@ -94,6 +72,7 @@ export class UploadsService {
     if (!workspace) {
       throw new ForbiddenException('Workspace access denied.');
     }
+    assertWorkspaceCapability(workspace, userId, capability);
     return workspace;
   }
 
@@ -104,7 +83,7 @@ export class UploadsService {
     file: Express.Multer.File,
     workspaceId: string,
     userId: string,
-    provider: 'cloudinary' | 's3' = 'cloudinary',
+    provider: 'cloudinary' | 's3' = this.defaultProvider,
     folder?: string,
     tags: string[] = [],
   ): Promise<MediaDocument> {
@@ -112,13 +91,17 @@ export class UploadsService {
       throw new BadRequestException('No file provided for upload, or the file is empty.');
     }
 
-    await this.verifyWorkspaceAccess(workspaceId, userId);
+    await this.verifyWorkspaceAccess(workspaceId, userId, 'content');
 
     // Validate MIME type
-    if (!this.defaultAllowedMimes.includes(file.mimetype)) {
+    if (!isAllowedType(file.mimetype)) {
       throw new BadRequestException(
         `${file.originalname}: unsupported file type (${file.mimetype || 'unknown'}). Choose an image, video, audio file, PDF, Office document, text file or ZIP archive.`,
       );
+    }
+
+    if (!contentMatchesType(file.mimetype, file.buffer)) {
+      throw new BadRequestException(`${file.originalname}: the content does not match the file type. The file may be damaged or renamed.`);
     }
 
     // Validate file size
@@ -155,30 +138,6 @@ export class UploadsService {
     const saved = await media.save();
     this.logger.log(`Saved media record [${saved._id}] via ${provider} -> ${result.url}`);
     return saved;
-  }
-
-  /**
-   * High performance multiple files batch upload pipeline.
-   */
-  async uploadMultipleFiles(
-    files: Express.Multer.File[],
-    workspaceId: string,
-    userId: string,
-    provider: 'cloudinary' | 's3' = 'cloudinary',
-    folder?: string,
-  ): Promise<MediaDocument[]> {
-    if (!files || files.length === 0) {
-      throw new BadRequestException('No files provided for batch upload.');
-    }
-
-    await this.verifyWorkspaceAccess(workspaceId, userId);
-
-    // Upload all files concurrently in parallel
-    const uploadPromises = files.map((file) =>
-      this.uploadFile(file, workspaceId, userId, provider, folder),
-    );
-
-    return Promise.all(uploadPromises);
   }
 
   /**
@@ -235,10 +194,10 @@ export class UploadsService {
     const media = await this.mediaModel.findOne({ _id: new Types.ObjectId(id), isDeleted: false });
     if (!media) throw new NotFoundException('Media item not found.');
 
-    await this.verifyWorkspaceAccess(media.workspaceId.toString(), userId);
+    await this.verifyWorkspaceAccess(media.workspaceId.toString(), userId, 'content');
 
     const inUse = await this.posts.exists({ workspaceId: media.workspaceId, isDeleted: false,
-      status: { $in: [PostStatus.DRAFT, PostStatus.SCHEDULED, PostStatus.PUBLISHING, PostStatus.PARTIALLY_PUBLISHED, PostStatus.AWAITING_SHARE, PostStatus.FAILED] },
+      status: { $in: [PostStatus.DRAFT, PostStatus.PENDING_APPROVAL, PostStatus.SCHEDULED, PostStatus.PUBLISHING, PostStatus.PARTIALLY_PUBLISHED, PostStatus.AWAITING_SHARE, PostStatus.FAILED] },
       $or: [{ mediaUrls: { $in: [media.url, media.secureUrl] } }, { 'targets.mediaOverrides': { $in: [media.url, media.secureUrl] } }],
     });
     if (inUse) throw new ConflictException('This file is attached to an unfinished post. Remove it from the post or archive the post before deleting the file.');

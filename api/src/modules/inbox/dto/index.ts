@@ -70,8 +70,8 @@ export class ListMessagesDto {
   limit?: number;
 }
 
-/** Messenger caps text messages at 2000 characters. */
-export const MESSENGER_MAX_TEXT_LENGTH = 2000;
+/** The longest any channel takes (WhatsApp); each channel's own limit is checked when sending. */
+export const MAX_TEXT_LENGTH = 4096;
 
 /** Messenger sends text and files as separate messages, so a request carries exactly one of the two. */
 export class SendMessageDto {
@@ -79,7 +79,7 @@ export class SendMessageDto {
   @IsOptional()
   @IsString()
   @IsNotEmpty()
-  @MaxLength(MESSENGER_MAX_TEXT_LENGTH)
+  @MaxLength(MAX_TEXT_LENGTH)
   text?: string;
 
   @ApiPropertyOptional({ description: 'Id of a file in the workspace media library' })

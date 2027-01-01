@@ -4,19 +4,20 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Spin } from "antd";
 import { BarChart3, Bell, CalendarDays, CheckCircle2, Download, Heart, Layers, MessageSquare, Plus, RefreshCw, Users } from "lucide-react";
-import { FaFacebook, FaInstagram, FaLinkedin, FaPinterest, FaThreads, FaTiktok, FaXTwitter, FaYoutube } from "react-icons/fa6";
+import { FaFacebook, FaInstagram, FaLinkedin, FaPinterest, FaThreads, FaTiktok, FaWhatsapp, FaXTwitter, FaYoutube } from "react-icons/fa6";
 import { analyticsApi } from "@/lib/api";
 import type { AccountMetrics, ReportingPost, WorkspaceReport } from "@/types/reporting";
 import { Select } from "@/components/reuseable/form-controls";
 import WorkspaceContent from "./workspace-content";
 import AccountScopePicker, { useAccountScope } from "./account-scope";
+import Insights from "./insights";
 import { EngagementBreakdown, metricFields, metricLabel, supportedFields } from "./engagement-breakdown";
 import { platformName } from "../calender/calendar-utils";
 
 export const reportControl = "btn inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold dark:border-zinc-700 dark:bg-zinc-900";
 const muted = "text-slate-500 dark:text-zinc-400";
 const number = (value: number | null | undefined) => value == null ? "—" : value.toLocaleString();
-const icons = { facebook: FaFacebook, instagram: FaInstagram, linkedin: FaLinkedin, x: FaXTwitter, threads: FaThreads, tiktok: FaTiktok, pinterest: FaPinterest, youtube: FaYoutube };
+const icons = { facebook: FaFacebook, instagram: FaInstagram, linkedin: FaLinkedin, x: FaXTwitter, threads: FaThreads, tiktok: FaTiktok, pinterest: FaPinterest, youtube: FaYoutube, whatsapp: FaWhatsapp };
 export function PlatformIcon({ platform }: { platform: string }) {
     const Icon = icons[platform as keyof typeof icons] || Layers;
     return <Icon aria-hidden className="h-5 w-5 shrink-0" />;
@@ -56,7 +57,7 @@ function ReportBody({ workspaceId, analytics = false }: { workspaceId: string; a
     const key = `${workspaceId}:${timeframe}:${platform}:${accountId}`;
     const report = ready && state?.key === key ? state.report : null;
     const accounts = state?.report.accounts || [];
-    const selected = (report?.accounts || []).filter((a) => (!accountId || a.id === accountId) && (!platform || a.platform === platform));
+    const selected = (report?.accounts || []).filter((a) => (!accountId || a.id === accountId) && (!platform || a.platform === platform) && !(analytics && a.platform === "whatsapp"));
     const metricIds = selected.map((a) => a.id).join(",");
     const reportVersion = report?.generatedAt;
 
@@ -108,7 +109,8 @@ function ReportBody({ workspaceId, analytics = false }: { workspaceId: string; a
     const coverage = (count: number) => `${count} of ${selected.length} accounts reporting · ${timeframe.replace("d", " days")}`;
     const max = Math.max(1, ...(report?.timeline.map((d) => d.published) || []));
     const columns = metricFields.filter((field) => selected.some((a) => supportedFields(a, values[a.id]).includes(field.key)));
-    const hasInbox = selected.some((a) => a.platform === "facebook" && !a.personal);
+    const hasConversations = (a: (typeof selected)[number]) => a.platform === "whatsapp" || a.conversations > 0 || (a.platform === "facebook" && !a.personal);
+    const hasInbox = selected.some(hasConversations);
     const onlyPersonal = selected.length > 0 && selected.every((a) => a.personal);
     const metricValue = (total: number | null) => selected.some((a) => values[a.id] === undefined) && total === null ? "Loading…" : number(total);
     const exportReport = () => {
@@ -154,6 +156,7 @@ function ReportBody({ workspaceId, analytics = false }: { workspaceId: string; a
                 <Link href={hasInbox ? "/user/inbox" : "/user/posts"} className="card p-5 dark:bg-[#1A1D21]"><MessageSquare size={20} className="text-primary" /><h2 className="mt-3 font-semibold">{hasInbox ? "Keep the conversation going" : "Keep your content moving"}</h2><p className={`mt-2 text-sm ${muted}`}>{hasInbox ? `${sum("unreadMessages")} unread messages across ${selected.reduce((n, a) => n + a.conversations, 0)} synced conversations.` : `${sum("drafts")} drafts and ${sum("scheduled")} scheduled account publications in Creator Stack.`}</p><span className="mt-3 inline-block text-sm font-semibold text-primary">{hasInbox ? "Open inbox" : "View posts"}</span></Link>
                 <Link href="/user/notifications" className="card p-5 dark:bg-[#1A1D21]"><Bell size={20} className="text-primary" /><h2 className="mt-3 font-semibold">Activity & alerts</h2><p className={`mt-2 text-sm ${muted}`}>{report.unreadNotifications} unread {accountId || platform ? "selected account" : "workspace"} alerts. {sum("failed")} account publications need attention.</p><span className="mt-3 inline-block text-sm font-semibold text-primary">View notifications</span></Link>
             </div>}
+            {analytics && !onlyPersonal && <Insights workspaceId={workspaceId} timeframe={timeframe} accountId={accountId} platform={platform} />}
             {analytics && <EngagementBreakdown accounts={selected} values={values} />}
             <div className="grid gap-6 lg:grid-cols-3">
                 <section className="card p-6 lg:col-span-2 dark:bg-[#1A1D21]">
@@ -165,7 +168,7 @@ function ReportBody({ workspaceId, analytics = false }: { workspaceId: string; a
                 <section className="card p-6 dark:bg-[#1A1D21]"><div className="flex items-center justify-between"><h2 className="text-lg font-semibold">Upcoming schedule</h2><Link href="/user/calendar" className="text-sm font-semibold text-primary">Calendar</Link></div><PostList posts={report.upcoming} empty="Your queue is clear. Schedule a post to plan your next publication." /></section>
             </div>
             <section className="card overflow-hidden dark:bg-[#1A1D21]"><div className="flex flex-wrap items-center justify-between gap-2 p-6"><div><h2 className="text-lg font-semibold">{analytics ? "Account performance" : "Connected accounts"}</h2><p className={`mt-1 text-sm ${muted}`}>Metrics are reported by each platform; unavailable values are shown as —.</p></div><Link href="/user/connected-accounts" className="text-sm font-semibold text-primary">Manage connections</Link></div>
-                <div className="overflow-x-auto"><table className="w-full min-w-[700px] text-left text-sm"><thead className={`bg-slate-50 dark:bg-zinc-800 ${muted}`}><tr>{["Account", "Connection", "Followers", "Published", analytics ? "Views" : "Scheduled", analytics ? "Interactions" : hasInbox ? "Unread messages" : "Drafts"].map((h) => <th key={h} className="px-6 py-3 font-medium">{h}</th>)}</tr></thead><tbody className="divide-y divide-slate-100 dark:divide-zinc-800">{selected.map((a) => <tr key={a.id}><td className="max-w-64 px-6 py-4"><div className="flex items-center gap-3"><span className="rounded-xl bg-primary/10 p-2.5 text-primary"><PlatformIcon platform={a.platform} /></span><div className="min-w-0"><p className="truncate font-semibold">{a.name}</p><p className={`text-xs ${muted}`}>{platformName(a.platform)}{a.personal ? " · Personal profile" : ""}</p></div></div></td><td className="px-6 py-4"><span className={`rounded-lg px-2 py-1 text-xs ${a.status === "active" ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400" : "bg-amber-500/10 text-amber-700 dark:text-amber-300"}`}>{a.status === "active" ? "Connected" : "Reconnect needed"}</span></td><td className="px-6 py-4 tabular-nums">{number(values[a.id]?.followers)}</td><td className="px-6 py-4 tabular-nums">{a.published}</td><td className="px-6 py-4 tabular-nums">{analytics ? number(values[a.id]?.views) : a.scheduled}</td><td className="px-6 py-4 tabular-nums">{analytics ? number(values[a.id]?.engagements) : hasInbox ? (a.platform === "facebook" && !a.personal ? a.unreadMessages : "Not supported") : a.drafts}</td></tr>)}</tbody></table></div>
+                <div className="overflow-x-auto"><table className="w-full min-w-[700px] text-left text-sm"><thead className={`bg-slate-50 dark:bg-zinc-800 ${muted}`}><tr>{["Account", "Connection", "Followers", "Published", analytics ? "Views" : "Scheduled", analytics ? "Interactions" : hasInbox ? "Unread messages" : "Drafts"].map((h) => <th key={h} className="px-6 py-3 font-medium">{h}</th>)}</tr></thead><tbody className="divide-y divide-slate-100 dark:divide-zinc-800">{selected.map((a) => <tr key={a.id}><td className="max-w-64 px-6 py-4"><div className="flex items-center gap-3"><span className="rounded-xl bg-primary/10 p-2.5 text-primary"><PlatformIcon platform={a.platform} /></span><div className="min-w-0"><p className="truncate font-semibold">{a.name}</p><p className={`text-xs ${muted}`}>{platformName(a.platform)}{a.personal ? " · Personal profile" : ""}</p></div></div></td><td className="px-6 py-4"><span className={`rounded-lg px-2 py-1 text-xs ${a.status === "active" ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400" : "bg-amber-500/10 text-amber-700 dark:text-amber-300"}`}>{a.status === "active" ? "Connected" : "Reconnect needed"}</span></td><td className="px-6 py-4 tabular-nums">{number(values[a.id]?.followers)}</td><td className="px-6 py-4 tabular-nums">{a.published}</td><td className="px-6 py-4 tabular-nums">{analytics ? number(values[a.id]?.views) : a.scheduled}</td><td className="px-6 py-4 tabular-nums">{analytics ? number(values[a.id]?.engagements) : hasInbox ? (hasConversations(a) ? a.unreadMessages : "Not supported") : a.drafts}</td></tr>)}</tbody></table></div>
                 <div className={`space-y-2 border-t border-slate-100 px-6 py-4 text-xs dark:border-zinc-800 ${muted}`}>{selected.map((a) => <p key={a.id}>{values[a.id] === undefined ? `${a.name}: loading platform metrics…` : values[a.id] === null ? `${a.name}: could not load platform metrics. Refresh to retry.` : values[a.id]?.note ? `${a.name}: ${values[a.id]?.note}` : `${a.name}: updated ${values[a.id]?.fetchedAt ? new Date(values[a.id]!.fetchedAt!).toLocaleString() : "just now"}.`}</p>)}</div>
             </section>
             <div className="grid gap-6 lg:grid-cols-2"><section className="card p-6 dark:bg-[#1A1D21]"><div className="flex items-center justify-between"><h2 className="text-lg font-semibold">Recent content</h2><Link href="/user/posts" className="text-sm font-semibold text-primary">All posts</Link></div><PostList posts={report.recent} empty="Your workspace content will appear here when you create a post." /></section>

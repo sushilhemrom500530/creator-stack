@@ -1,15 +1,46 @@
-import { Injectable, Logger, UnauthorizedException, ConflictException, BadRequestException } from '@nestjs/common';
+import { Injectable, Logger, UnauthorizedException, ConflictException, BadRequestException, ForbiddenException, HttpException, HttpStatus } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
-import { randomUUID } from 'crypto';
+import { Model, Types } from 'mongoose';
+import { createHash, randomInt, randomUUID } from 'crypto';
 import { User, UserDocument } from '../users/schemas/user.schema';
 import { TempUser, TempUserDocument } from './schemas/temp-user.schema';
+import { PasswordReset, PasswordResetDocument } from './schemas/password-reset.schema';
 import { LoginDto, RegisterDto, VerifyOtpDto, ResendOtpDto, ForgotPasswordDto, VerifyForgotOtpDto, ResetPasswordDto, ChangePasswordDto } from './dto';
 import { HashUtil } from '../../common/utils/hash.util';
+import { RateLimitService } from '../../common/rate-limit/rate-limit.service';
 import { MailService } from '../mail/mail.service';
 import { UserAgentUtil } from '../../common/utils/user-agent.util';
+import { Status } from '../../common/enums/status.enum';
+import { SettingsService } from '../settings/settings.service';
+import { AuditLogService } from '../audit-log/audit-log.service';
+
+const OTP_TTL_MS = 3 * 60 * 1000;
+const RESET_TTL_MS = 5 * 60 * 1000;
+const MAX_OTP_ATTEMPTS = 5;
+const MAX_SESSIONS = 10;
+/** Per account, whatever address the attempts come from. */
+const MAX_LOGIN_ATTEMPTS = 10;
+/** Codes one email address can be sent, so nobody can flood an inbox or keep drawing new codes to guess. */
+const MAX_CODE_EMAILS = 5;
+const LIMIT_WINDOW_MS = 15 * 60 * 1000;
+/** Two tabs can refresh at once: the token that was just replaced stays usable this long. */
+const REFRESH_GRACE_MS = 30_000;
+/** Compared against when an account does not exist, so both cases take the same time. */
+const DUMMY_HASH = '$2b$10$hmKPd1WjdhkVZMsElJk6tuj6LHcYZWrsiDkIOqsg0KeEY2M.KxA0a';
+
+const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
+const generateOtp = () => randomInt(100000, 1000000).toString();
+
+interface RefreshPayload { sub: string; sid: string; exp: number }
+
+export interface IssuedTokens {
+  accessToken: string;
+  /** Absent when another tab already rotated the token; the current cookie must then be kept. */
+  refreshToken?: string;
+  refreshExpiresAt?: Date;
+}
 
 @Injectable()
 export class AuthService {
@@ -18,418 +49,394 @@ export class AuthService {
   constructor(
     @InjectModel(User.name) private userModel: Model<UserDocument>,
     @InjectModel(TempUser.name) private tempUserModel: Model<TempUserDocument>,
+    @InjectModel(PasswordReset.name) private resetModel: Model<PasswordResetDocument>,
     private jwtService: JwtService,
     private configService: ConfigService,
     private mailService: MailService,
+    private auditLog: AuditLogService,
+    private settings: SettingsService,
+    private limits: RateLimitService,
   ) { }
 
-  async register(registerDto: RegisterDto) {
-    const emailLower = registerDto.email.toLowerCase();
+  // ───────────────────────────── Registration ─────────────────────────────
 
-    // Check if user already exists in main database
-    const existingUser = await this.userModel.findOne({ email: emailLower });
-    if (existingUser) {
+  async register(registerDto: RegisterDto) {
+    if (!(await this.settings.getSettings()).registrationsEnabled) throw new ForbiddenException('New sign-ups are closed right now.');
+    const email = registerDto.email.toLowerCase().trim();
+    if (await this.userModel.exists({ email })) {
       throw new ConflictException('User with this email already exists');
     }
+    await this.assertMayEmailCode(email);
+    await this.tempUserModel.deleteMany({ email });
 
-    // Clean up any existing unverified temp user for this email
-    await this.tempUserModel.deleteMany({ email: emailLower });
-
-    const hashedPassword = await HashUtil.hash(registerDto.password);
-    const generatedOtp = Math.floor(100000 + Math.random() * 900000).toString();
-    const expiresAt = new Date(Date.now() + 3 * 60 * 1000); // 3 minutes expiration
-
-    // Create temporary user document first to get tempUser ID
-    const tempUser = await this.tempUserModel.create({
+    const otp = generateOtp();
+    const tempUserId = new Types.ObjectId();
+    const verificationToken = this.signVerificationToken(email, tempUserId.toString());
+    await this.tempUserModel.create({
+      _id: tempUserId,
       name: registerDto.name,
-      email: emailLower,
-      password: hashedPassword,
+      email,
+      password: await HashUtil.hash(registerDto.password),
       country: registerDto.country,
-      otp: generatedOtp,
-      verificationToken: 'pending',
-      expiresAt,
+      otp: await HashUtil.hash(otp),
+      verificationToken,
+      expiresAt: new Date(Date.now() + OTP_TTL_MS),
     });
 
-    // Generate a 3-minute JWT verification token
-    const verificationToken = this.jwtService.sign(
-      {
-        email: emailLower,
-        tempUserId: tempUser._id.toString(),
-        type: 'email_verification',
-      },
-      { expiresIn: '3m' },
-    );
-
-    // Save JWT verification token in tempUser
-    tempUser.verificationToken = verificationToken;
-    await tempUser.save();
-
-    // Log OTP instantly in server console for instant dev fallback
-    this.logger.log(`🔑 [OTP CREATED] ${emailLower} -> Code: [ ${generatedOtp} ] (Expires in 3 mins)`);
-
-    // Dispatch email asynchronously so HTTP response returns in < 40ms!
-    this.mailService.sendOtpEmail(emailLower, generatedOtp, registerDto.name).catch((err) => {
-      this.logger.error(`Background email dispatch failed: ${err.message}`);
-    });
-
+    this.deliverOtp(email, otp, this.mailService.sendOtpEmail(email, otp, registerDto.name));
     return {
       message: '6-digit OTP verification code sent to your email. Please verify within 3 minutes.',
       verificationToken,
-      expiresInSeconds: 180,
+      expiresInSeconds: OTP_TTL_MS / 1000,
     };
   }
 
   async verifyOtp(verifyOtpDto: VerifyOtpDto, req?: any) {
-    let decoded: any;
-    try {
-      decoded = this.jwtService.verify(verifyOtpDto.verificationToken);
-    } catch (error) {
-      throw new BadRequestException('Verification token has expired or is invalid. Please request a new OTP.');
+    const decoded = this.verifyActionToken(verifyOtpDto.verificationToken, 'email_verification',
+      'Verification token has expired or is invalid. Please request a new OTP.');
+
+    // Counting the attempt first makes parallel guesses count too.
+    const tempUser = await this.tempUserModel.findOneAndUpdate(
+      {
+        _id: decoded.tempUserId,
+        verificationToken: verifyOtpDto.verificationToken,
+        expiresAt: { $gt: new Date() },
+        attempts: { $not: { $gte: MAX_OTP_ATTEMPTS } },
+      },
+      { $inc: { attempts: 1 } },
+      { returnDocument: 'after' },
+    );
+    if (!tempUser) {
+      throw new BadRequestException('This code has expired or was tried too many times. Please request a new OTP.');
     }
-
-    if (decoded?.type !== 'email_verification') {
-      throw new BadRequestException('Invalid verification token type.');
-    }
-
-    const tempUser = await this.tempUserModel.findOne({
-      $or: [
-        { _id: decoded.tempUserId },
-        { verificationToken: verifyOtpDto.verificationToken },
-        { email: decoded.email },
-      ],
-    });
-
-    if (!tempUser || tempUser.expiresAt < new Date()) {
-      throw new BadRequestException('Verification token has expired. Please request a new OTP.');
-    }
-
-    if (tempUser.otp !== verifyOtpDto.otp) {
+    if (!(await HashUtil.compare(verifyOtpDto.otp, tempUser.otp))) {
       throw new BadRequestException('Invalid 6-digit OTP code.');
     }
 
-    // Check once again in main DB
-    const existingUser = await this.userModel.findOne({ email: tempUser.email });
-    if (existingUser) {
+    if (await this.userModel.exists({ email: tempUser.email })) {
       await this.tempUserModel.deleteOne({ _id: tempUser._id });
       throw new ConflictException('User with this email already exists.');
     }
 
-    // Parse user agent and IP for session tracking
-    const userAgentHeader = req?.headers?.['user-agent'] || '';
-    const ip = req?.ip || req?.headers?.['x-forwarded-for'] || req?.connection?.remoteAddress || '127.0.0.1';
-    const { browser, os, device } = UserAgentUtil.parse(userAgentHeader);
-
-    const sessionId = randomUUID();
-    const now = new Date();
-
-    const newUser = new this.userModel({
+    const user = await this.userModel.create({
       name: tempUser.name,
       email: tempUser.email,
       password: tempUser.password,
       roles: tempUser.roles,
-      lastLoginAt: now,
-      sessions: [
-        {
-          sessionId,
-          ip: Array.isArray(ip) ? ip[0] : ip,
-          userAgent: userAgentHeader,
-          browser,
-          os,
-          device,
-          createdAt: now,
-          lastActiveAt: now,
-        },
-      ],
     });
-
-    const savedUser = await newUser.save();
     await this.tempUserModel.deleteOne({ _id: tempUser._id });
 
-    const tokens = this.generateTokens(savedUser._id.toString(), savedUser.email, savedUser.roles);
-
-    return {
-      message: 'Email verified successfully and account created!',
-      user: {
-        id: savedUser._id,
-        name: savedUser.name,
-        email: savedUser.email,
-        roles: savedUser.roles,
-        lastLoginAt: savedUser.lastLoginAt,
-      },
-      accessToken: tokens.accessToken,
-      refreshToken: tokens.refreshToken,
-    };
+    const { tokens } = await this.startSession(user, req);
+    this.audit(user, 'REGISTER', 'auth', req);
+    return { message: 'Email verified successfully and account created!', user: this.publicUser(user), ...tokens };
   }
 
   async resendOtp(resendOtpDto: ResendOtpDto) {
-
-    const tempUser = await this.tempUserModel.findOne({
-      email: resendOtpDto.email.toLowerCase()
-      ,
-    });
-
+    const tempUser = await this.tempUserModel.findOne({ email: resendOtpDto.email.toLowerCase().trim() });
     if (!tempUser) {
-      throw new BadRequestException('User Not Found.');
+      throw new BadRequestException('Your sign-up has expired. Please register again.');
     }
+    await this.assertMayEmailCode(tempUser.email);
 
-    const newOtp = Math.floor(100000 + Math.random() * 900000).toString();
-    const expiresAt = new Date(Date.now() + 3 * 60 * 1000); // New 3-minute expiration
-
-    // Issue a NEW 3-minute JWT verification token
-    const newVerificationToken = this.jwtService.sign(
-      {
-        email: tempUser.email,
-        tempUserId: tempUser._id.toString(),
-        type: 'email_verification',
-      },
-      { expiresIn: '3m' },
-    );
-
-    tempUser.otp = newOtp;
-    tempUser.verificationToken = newVerificationToken;
-    tempUser.expiresAt = expiresAt;
+    const otp = generateOtp();
+    tempUser.otp = await HashUtil.hash(otp);
+    tempUser.attempts = 0;
+    tempUser.verificationToken = this.signVerificationToken(tempUser.email, String(tempUser._id));
+    tempUser.expiresAt = new Date(Date.now() + OTP_TTL_MS);
     await tempUser.save();
 
-    // Log OTP instantly in server console
-    this.logger.log(`🔑 [RESEND OTP] ${tempUser.email} -> Code: [ ${newOtp} ] (Expires in 3 mins)`);
-
-    // Dispatch email asynchronously so HTTP request returns in < 40ms!
-    this.mailService.sendOtpEmail(tempUser.email, newOtp, tempUser.name).catch((err) => {
-      this.logger.error(`Background email dispatch failed: ${err.message}`);
-    });
-
+    this.deliverOtp(tempUser.email, otp, this.mailService.sendOtpEmail(tempUser.email, otp, tempUser.name));
     return {
       message: 'A new 6-digit OTP code has been sent to your email.',
-      verificationToken: newVerificationToken,
-      expiresInSeconds: 180,
+      verificationToken: tempUser.verificationToken,
+      expiresInSeconds: OTP_TTL_MS / 1000,
     };
   }
+
+  // ───────────────────────────── Sessions ─────────────────────────────
 
   async login(loginDto: LoginDto, req?: any) {
-    const user = await this.userModel
-      .findOne({ email: loginDto.email.toLowerCase() })
-      .select('+password');
-
-    if (!user) {
-      throw new UnauthorizedException('User Not Found');
+    const email = loginDto.email.toLowerCase().trim();
+    const user = await this.userModel.findOne({ email }).select('+password');
+    // Counted before checking, so parallel guesses count too, and for unknown emails as well, so the answer reveals nothing.
+    // An address this person is signed in from is exempt: an attacker must not be able to lock them out at home.
+    const familiar = !!req?.ip && !!user?.sessions?.some((session) => session.ip === req.ip);
+    if (await this.limits.hit('login', email, LIMIT_WINDOW_MS) > MAX_LOGIN_ATTEMPTS && !familiar) {
+      throw new HttpException('Too many attempts for this account. Wait 15 minutes, or reset your password.', HttpStatus.TOO_MANY_REQUESTS);
+    }
+    const passwordMatches = await HashUtil.compare(loginDto.password, user?.password || DUMMY_HASH);
+    if (!user || user.isDeleted || !passwordMatches) {
+      if (user) this.audit(user, 'LOGIN_FAILED', 'auth', req);
+      throw new UnauthorizedException('Incorrect email or password.');
+    }
+    if (user.status !== Status.ACTIVE) {
+      this.audit(user, 'LOGIN_BLOCKED', 'auth', req, `Account status: ${user.status}`);
+      throw new ForbiddenException('This account is not active. Please contact support.');
     }
 
-    const isPasswordValid = await HashUtil.compare(loginDto.password, user.password);
-    if (!isPasswordValid) {
-      throw new UnauthorizedException('Invalid credentials');
-    }
-
-    // Capture Browser and Device details for session tracking
-    const userAgentHeader = req?.headers?.['user-agent'] || '';
-    const ip = req?.ip || req?.headers?.['x-forwarded-for'] || req?.connection?.remoteAddress || '127.0.0.1';
-    const { browser, os, device } = UserAgentUtil.parse(userAgentHeader);
-
-    const sessionId = randomUUID();
-    const now = new Date();
-
-    const newSession = {
-      sessionId,
-      ip: Array.isArray(ip) ? ip[0] : ip,
-      userAgent: userAgentHeader,
-      browser,
-      os,
-      device,
-      createdAt: now,
-      lastActiveAt: now,
-    };
-
-    const currentSessions = user.sessions || [];
-    // Keep max 10 active sessions per user
-    const updatedSessions = [newSession, ...currentSessions].slice(0, 10);
-
-    user.lastLoginAt = now;
-    user.sessions = updatedSessions;
-    await user.save();
-
-    const tokens = this.generateTokens(user._id.toString(), user.email, user.roles);
-
+    await this.limits.reset('login', email);
+    const { tokens, sessionCount } = await this.startSession(user, req);
+    this.audit(user, 'LOGIN', 'auth', req);
     return {
       message: 'Login successful',
-      user: {
-        id: user._id,
-        name: user.name,
-        email: user.email,
-        roles: user.roles,
-        lastLoginAt: user.lastLoginAt,
-        activeBrowsersCount: updatedSessions.length,
-      },
-      accessToken: tokens.accessToken,
-      refreshToken: tokens.refreshToken,
+      user: { ...this.publicUser(user), activeBrowsersCount: sessionCount },
+      ...tokens,
     };
   }
 
-  async getSessions(userId: string) {
-    const user = await this.userModel.findById(userId);
-    if (!user) {
-      throw new UnauthorizedException('User not found');
+  /** Swaps a refresh token for a new pair. A replaced token being used again ends that session. */
+  async refresh(refreshToken: string | undefined): Promise<IssuedTokens> {
+    const expired = () => new UnauthorizedException('Your session has expired. Please log in again.');
+    if (!refreshToken) throw expired();
+    let payload: RefreshPayload;
+    try {
+      payload = this.jwtService.verify<RefreshPayload>(refreshToken, { secret: this.refreshSecret() });
+    } catch {
+      throw expired();
     }
+    if (!payload.sub || !payload.sid) throw expired();
 
-    return {
-      lastLoginAt: user.lastLoginAt,
-      activeBrowsersCount: user.sessions?.length || 0,
-      sessions: user.sessions || [],
-    };
+    const user = await this.userModel.findOne({
+      _id: payload.sub, isDeleted: { $ne: true }, status: Status.ACTIVE, 'sessions.sessionId': payload.sid,
+    });
+    const session = user?.sessions?.find((s) => s.sessionId === payload.sid);
+    if (!user || !session) throw expired();
+
+    const presented = sha256(refreshToken);
+    const next = this.signRefreshToken(String(user._id), payload.sid);
+    const rotated = await this.userModel.updateOne(
+      { _id: user._id, sessions: { $elemMatch: { sessionId: payload.sid, refreshTokenHash: presented } } },
+      {
+        $set: {
+          'sessions.$.refreshTokenHash': next.hash,
+          'sessions.$.previousRefreshTokenHash': presented,
+          'sessions.$.refreshedAt': new Date(),
+          'sessions.$.lastActiveAt': new Date(),
+        },
+      },
+    );
+    const accessToken = this.signAccessToken(user, payload.sid);
+    if (rotated.modifiedCount) return { accessToken, refreshToken: next.token, refreshExpiresAt: next.expiresAt };
+
+    // Lost the race or replayed: read the session again to tell the two apart.
+    const current = (await this.userModel.findById(user._id))?.sessions?.find((s) => s.sessionId === payload.sid);
+    const inGrace = !!current?.refreshedAt && Date.now() - current.refreshedAt.getTime() < REFRESH_GRACE_MS;
+    if (current?.previousRefreshTokenHash === presented && inGrace) return { accessToken };
+
+    await this.endSession(String(user._id), payload.sid);
+    this.audit(user, 'REFRESH_TOKEN_REUSED', 'auth', undefined, 'Session ended because an old refresh token was used.');
+    throw expired();
+  }
+
+  /** Works with an expired access token: the refresh cookie alone identifies the session. */
+  async logout(refreshToken: string | undefined) {
+    if (refreshToken) {
+      try {
+        const payload = this.jwtService.verify<RefreshPayload>(refreshToken, { secret: this.refreshSecret() });
+        await this.endSession(payload.sub, payload.sid);
+      } catch { /* An invalid token has no session to end. */ }
+    }
+    return { message: 'Logged out successfully.' };
+  }
+
+
+  async getSessions(userId: string, currentSessionId?: string) {
+    const user = await this.userModel.findById(userId);
+    if (!user) throw new UnauthorizedException('User not found');
+    const sessions = (user.sessions || []).map((s) => ({
+      sessionId: s.sessionId, ip: s.ip, browser: s.browser, os: s.os, device: s.device,
+      createdAt: s.createdAt, lastActiveAt: s.lastActiveAt, current: s.sessionId === currentSessionId,
+    }));
+    return { lastLoginAt: user.lastLoginAt, activeBrowsersCount: sessions.length, sessions };
   }
 
   async revokeSession(userId: string, sessionId: string) {
-    const user = await this.userModel.findById(userId);
-    if (!user) {
-      throw new UnauthorizedException('User not found');
-    }
-
-    user.sessions = (user.sessions || []).filter((s) => s.sessionId !== sessionId);
-    await user.save();
-
-    return {
-      message: 'Session revoked successfully.',
-    };
+    await this.endSession(userId, sessionId);
+    return { message: 'Session revoked successfully.' };
   }
 
-  async forgotPassword(forgotPasswordDto: ForgotPasswordDto) {
-    const emailLower = forgotPasswordDto.email.toLowerCase();
+  async revokeOtherSessions(userId: string, currentSessionId: string) {
+    await this.userModel.updateOne({ _id: userId }, { $pull: { sessions: { sessionId: { $ne: currentSessionId } } } });
+    return { message: 'Logged out of all other devices.' };
+  }
 
-    // Verify if user exists in database
-    const user = await this.userModel.findOne({ email: emailLower, isDeleted: { $ne: true } });
-    if (!user) {
-      throw new BadRequestException('User with this email address was not found.');
+  // ───────────────────────────── Passwords ─────────────────────────────
+
+  async forgotPassword(forgotPasswordDto: ForgotPasswordDto) {
+    const email = forgotPasswordDto.email.toLowerCase().trim();
+    const user = await this.userModel.findOne({ email, isDeleted: { $ne: true }, status: Status.ACTIVE });
+    const resetId = new Types.ObjectId();
+
+    // Over the limit nothing is sent, and the answer stays the same.
+    if (await this.limits.hit('code-email', email, LIMIT_WINDOW_MS) <= MAX_CODE_EMAILS && user) {
+      const otp = generateOtp();
+      await this.resetModel.deleteMany({ userId: user._id });
+      await this.resetModel.create({
+        _id: resetId, userId: user._id, otpHash: await HashUtil.hash(otp), expiresAt: new Date(Date.now() + OTP_TTL_MS),
+      });
+      this.deliverOtp(email, otp, this.mailService.sendPasswordResetOtpEmail(email, otp, user.name));
     }
 
-    const generatedOtp = Math.floor(100000 + Math.random() * 900000).toString();
-
-    // Generate a 3-minute JWT reset token containing hashed/verified OTP context
-    const resetToken = this.jwtService.sign(
-      {
-        email: emailLower,
-        otp: generatedOtp,
-        type: 'password_reset',
-      },
-      { expiresIn: '3m' },
-    );
-
-    // Log OTP in server console for dev fallback
-    this.logger.log(`🔑 [FORGOT PASSWORD OTP] ${emailLower} -> Code: [ ${generatedOtp} ] (Expires in 3 mins)`);
-
-    // Send email asynchronously
-    this.mailService.sendPasswordResetOtpEmail(emailLower, generatedOtp, user.name).catch((err) => {
-      this.logger.error(`Background password reset email dispatch failed: ${err.message}`);
-    });
-
+    // The same answer either way, so this endpoint cannot be used to find out who has an account.
     return {
-      message: '6-digit password reset OTP sent to your email. Please verify within 3 minutes.',
-      resetToken,
-      expiresInSeconds: 180,
+      message: 'If an account exists for this email, a 6-digit code has been sent. It expires in 3 minutes.',
+      resetToken: this.jwtService.sign({ resetId: resetId.toString(), type: 'password_reset' }, { expiresIn: '3m' }),
+      expiresInSeconds: OTP_TTL_MS / 1000,
     };
   }
 
   async verifyForgotOtp(verifyForgotOtpDto: VerifyForgotOtpDto) {
-    let decoded: any;
-    try {
-      decoded = this.jwtService.verify(verifyForgotOtpDto.resetToken);
-    } catch (error) {
-      throw new BadRequestException('Reset token has expired or is invalid. Please request a new OTP.');
-    }
-
-    if (decoded?.type !== 'password_reset') {
-      throw new BadRequestException('Invalid reset token type.');
-    }
-
-    if (decoded.otp !== verifyForgotOtpDto.otp) {
-      throw new BadRequestException('Invalid 6-digit OTP code.');
-    }
-
-    // Generate a 5-minute verified password reset token
-    const verifiedResetToken = this.jwtService.sign(
-      {
-        email: decoded.email,
-        type: 'password_reset_verified',
-      },
-      { expiresIn: '5m' },
+    const decoded = this.verifyActionToken(verifyForgotOtpDto.resetToken, 'password_reset',
+      'This code has expired. Please request a new one.');
+    const reset = await this.resetModel.findOneAndUpdate(
+      { _id: decoded.resetId, verified: false, expiresAt: { $gt: new Date() }, attempts: { $lt: MAX_OTP_ATTEMPTS } },
+      { $inc: { attempts: 1 } },
+      { returnDocument: 'after' },
     );
+    if (!reset || !(await HashUtil.compare(verifyForgotOtpDto.otp, reset.otpHash))) {
+      throw new BadRequestException('Invalid or expired code. After 5 wrong tries you need to request a new one.');
+    }
 
+    reset.verified = true;
+    reset.expiresAt = new Date(Date.now() + RESET_TTL_MS);
+    await reset.save();
     return {
       message: 'OTP verified successfully. You can now reset your password.',
-      resetToken: verifiedResetToken,
-      expiresInSeconds: 300,
+      resetToken: this.jwtService.sign({ resetId: String(reset._id), type: 'password_reset_verified' }, { expiresIn: '5m' }),
+      expiresInSeconds: RESET_TTL_MS / 1000,
     };
   }
 
   async resetPassword(resetPasswordDto: ResetPasswordDto) {
-    let decoded: any;
-    try {
-      decoded = this.jwtService.verify(resetPasswordDto.resetToken);
-    } catch (error) {
-      throw new BadRequestException('Reset token has expired or is invalid. Please request a new password reset.');
-    }
+    const message = 'This password reset has expired. Please request a new code.';
+    const decoded = this.verifyActionToken(resetPasswordDto.resetToken, 'password_reset_verified', message);
+    const password = await HashUtil.hash(resetPasswordDto.newPassword);
 
-    if (decoded?.type !== 'password_reset_verified' && decoded?.type !== 'password_reset') {
-      throw new BadRequestException('Invalid reset token type.');
-    }
+    // Deleting the record is what authorizes the change, so a token works exactly once.
+    const reset = await this.resetModel.findOneAndDelete({ _id: decoded.resetId, verified: true, expiresAt: { $gt: new Date() } });
+    if (!reset) throw new BadRequestException(message);
+    const user = await this.userModel.findOneAndUpdate(
+      { _id: reset.userId, isDeleted: { $ne: true } },
+      // The code proved who owns the address. Sign-ins linked before that proof may belong to someone else.
+      [{ $set: { password: { $literal: password }, sessions: [], socialLogins: { $cond: [{ $eq: ['$emailUnverified', true] }, [], '$socialLogins'] }, emailUnverified: false } }],
+      { updatePipeline: true },
+    );
+    if (!user) throw new BadRequestException(message);
+    await this.limits.reset('login', user.email);
 
-    const user = await this.userModel.findOne({ email: decoded.email.toLowerCase(), isDeleted: { $ne: true } });
-    if (!user) {
-      throw new BadRequestException('User not found.');
-    }
-
-    const hashedPassword = await HashUtil.hash(resetPasswordDto.newPassword);
-    user.password = hashedPassword;
-    await user.save();
-
-    this.logger.log(`🔒 [PASSWORD RESET SUCCESS] Password updated for user: ${user.email}`);
-
-    return {
-      message: 'Password reset successfully. You can now log in with your new password.',
-    };
+    this.audit(user, 'PASSWORD_RESET', 'auth');
+    return { message: 'Password reset successfully. You can now log in with your new password.' };
   }
 
-  async changePassword(userId: string, changePasswordDto: ChangePasswordDto) {
-    if (!userId) {
-      throw new UnauthorizedException('User identity could not be verified.');
-    }
-
+  async changePassword(userId: string, currentSessionId: string, changePasswordDto: ChangePasswordDto) {
     const user = await this.userModel.findById(userId).select('+password');
-    if (!user) {
-      throw new UnauthorizedException('User not found.');
-    }
-
-    const isPasswordValid = await HashUtil.compare(changePasswordDto.oldPassword, user.password);
-    if (!isPasswordValid) {
+    if (!user) throw new UnauthorizedException('User not found.');
+    if (!(await HashUtil.compare(changePasswordDto.oldPassword, user.password))) {
       throw new BadRequestException('Current password is incorrect.');
     }
-
     if (changePasswordDto.oldPassword === changePasswordDto.newPassword) {
       throw new BadRequestException('New password cannot be the same as your current password.');
     }
 
-    const hashedPassword = await HashUtil.hash(changePasswordDto.newPassword);
-    user.password = hashedPassword;
-    await user.save();
+    await this.userModel.updateOne({ _id: userId }, {
+      $set: { password: await HashUtil.hash(changePasswordDto.newPassword) },
+      $pull: { sessions: { sessionId: { $ne: currentSessionId } } },
+    });
+    this.audit(user, 'PASSWORD_CHANGED', 'auth');
+    return { message: 'Password changed. Other devices have been logged out.' };
+  }
 
-    this.logger.log(`🔒 [PASSWORD CHANGE SUCCESS] Password updated for user ID: ${userId}`);
+  // ───────────────────────────── Helpers ─────────────────────────────
 
+  private assertMayEmailCode(email: string) {
+    return this.limits.assert('code-email', email, MAX_CODE_EMAILS, LIMIT_WINDOW_MS, 'Too many codes were requested for this email. Wait 15 minutes and try again.');
+  }
+
+  /** Used by every sign-in method so they all get the same tracked, revocable session. */
+  async startSession(user: UserDocument, req?: any): Promise<{ tokens: IssuedTokens; sessionCount: number }> {
+    const sessionId = randomUUID();
+    const refresh = this.signRefreshToken(String(user._id), sessionId);
+    const userAgent = String(req?.headers?.['user-agent'] || '');
+    const now = new Date();
+    const updated = await this.userModel.findOneAndUpdate(
+      { _id: user._id },
+      {
+        $set: { lastLoginAt: now },
+        $push: {
+          sessions: {
+            $each: [{
+              sessionId, ip: req?.ip || '', userAgent, ...UserAgentUtil.parse(userAgent),
+              createdAt: now, lastActiveAt: now, refreshTokenHash: refresh.hash,
+            }],
+            $position: 0,
+            $slice: MAX_SESSIONS,
+          },
+        },
+      },
+      { returnDocument: 'after' },
+    );
+    user.lastLoginAt = now;
     return {
-      message: 'Password changed successfully.',
+      tokens: { accessToken: this.signAccessToken(user, sessionId), refreshToken: refresh.token, refreshExpiresAt: refresh.expiresAt },
+      sessionCount: updated?.sessions?.length || 1,
     };
   }
 
+  publicUser(user: UserDocument) {
+    return { id: user._id, name: user.name, email: user.email, roles: user.roles, avatar: user.avatar, bio: user.bio, lastLoginAt: user.lastLoginAt };
+  }
 
+  private async endSession(userId: string, sessionId: string) {
+    if (!Types.ObjectId.isValid(userId)) return;
+    await this.userModel.updateOne({ _id: userId }, { $pull: { sessions: { sessionId } } });
+  }
 
-  private generateTokens(userId: string, email: string, roles: string[]) {
-    const payload = { sub: userId, email, roles };
+  private refreshSecret(): string {
+    const secret = this.configService.get<string>('jwt.refreshSecret');
+    if (!secret) throw new Error('JWT_REFRESH_SECRET is not configured.');
+    return secret;
+  }
 
-    const accessToken = this.jwtService.sign(payload);
-    const refreshSecret = this.configService.get<string>('jwt.refreshSecret') || 'refresh_secret_key_32_bytes_long';
-    const refreshExpiresIn = (this.configService.get<string>('jwt.refreshExpiresIn') || '7d') as any;
+  private signAccessToken(user: UserDocument, sid: string) {
+    return this.jwtService.sign({ sub: String(user._id), email: user.email, roles: user.roles, sid });
+  }
 
-    const refreshToken = this.jwtService.sign(payload, {
-      secret: refreshSecret,
-      expiresIn: refreshExpiresIn,
+  private signRefreshToken(userId: string, sid: string) {
+    const token = this.jwtService.sign({ sub: userId, sid, jti: randomUUID() }, {
+      secret: this.refreshSecret(),
+      expiresIn: (this.configService.get<string>('jwt.refreshExpiresIn') || '7d') as any,
     });
+    const { exp } = this.jwtService.decode<{ exp: number }>(token);
+    return { token, hash: sha256(token), expiresAt: new Date(exp * 1000) };
+  }
 
-    return { accessToken, refreshToken };
+  private signVerificationToken(email: string, tempUserId: string) {
+    return this.jwtService.sign({ email, tempUserId, type: 'email_verification', jti: randomUUID() }, { expiresIn: '3m' });
+  }
+
+  private verifyActionToken(token: string, type: string, message: string): any {
+    let decoded: any;
+    try {
+      decoded = this.jwtService.verify(token);
+    } catch {
+      throw new BadRequestException(message);
+    }
+    if (decoded?.type !== type) throw new BadRequestException(message);
+    return decoded;
+  }
+
+  /** Emails are sent in the background. Codes reach the log only outside production. */
+  private deliverOtp(email: string, otp: string, delivery: Promise<unknown>) {
+    if (this.configService.get<string>('app.nodeEnv') === 'development') {
+      this.logger.log(`🔑 [DEV OTP] ${email} -> ${otp}`);
+    }
+    delivery.catch((err) => this.logger.error(`Verification email failed: ${err.message}`));
+  }
+
+  private audit(user: UserDocument, action: string, resource: string, req?: any, details?: string) {
+    void this.auditLog.log({
+      userId: String(user._id), action, resource, details,
+      ipAddress: req?.ip || 'unknown', userAgent: req?.headers?.['user-agent'],
+    });
   }
 }

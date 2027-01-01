@@ -72,7 +72,8 @@ export function useAccountScope(workspaceId: string) {
             if (pending) return;
             pending = true;
             try {
-                const rows: ConnectedAccount[] = await socialAccountsApi.getAccounts(workspaceId);
+                // WhatsApp is for conversations: it has no posts or reports to filter.
+                const rows = (await socialAccountsApi.getAccounts(workspaceId) as ConnectedAccount[]).filter((a) => a.platform !== "whatsapp");
                 if (active) {
                     currentAccounts.current = rows;
                     reconcile(currentSelection.current, rows);

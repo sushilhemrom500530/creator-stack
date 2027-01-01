@@ -28,6 +28,8 @@ export function readInsight(rows: unknown, names: string[]): number | null {
   return null;
 }
 
+const NO_METRICS = { followers: null, pageLikes: null, views: null, reach: null, likes: null, comments: null, shares: null, clicks: null, engagements: null };
+
 /** Keep the list envelope, but derive account-specific fields only from its targets. */
 export function scopeReportPost<T extends { status: string; baseContent: string; publishedAt?: Date | null; scheduledAt?: Date | null; targets: PostTarget[] }>(post: T, accountId?: string, accountIds?: string[]): T {
   if (!accountId && !accountIds) return post;
@@ -41,7 +43,7 @@ export function scopeReportPost<T extends { status: string; baseContent: string;
     else if (states.includes('published')) status = PostStatus.PARTIALLY_PUBLISHED;
     else if (states.every((state) => state === 'failed')) status = PostStatus.FAILED;
     else if (states.every((state) => state === 'cancelled')) status = PostStatus.ARCHIVED;
-    else if (states.includes('pending') && ![PostStatus.DRAFT, PostStatus.SCHEDULED].includes(post.status as PostStatus)) status = PostStatus.PUBLISHING;
+    else if (states.includes('pending') && ![PostStatus.DRAFT, PostStatus.SCHEDULED, PostStatus.PENDING_APPROVAL].includes(post.status as PostStatus)) status = PostStatus.PUBLISHING;
   }
   const dates = targets.filter((target) => target.status === 'published' && target.publishedAt).map((target) => target.publishedAt!.getTime());
   return { ...post, targets, status, baseContent: targets.length === 1 ? targets[0]?.platformContent || post.baseContent : post.baseContent,
@@ -118,7 +120,7 @@ export class WorkspaceReportingService {
       accounts: accounts.map((a) => ({ id: a._id.toString(), platform: a.platform, name: a.accountName,
         username: a.username, avatar: a.profilePictureUrl, status: a.status, lastSyncedAt: a.lastSyncedAt,
         personal: a.metadata?.connectionType === 'profile',
-        followers: a.metadata?.connectionType === 'profile' ? null : a.followersCount ?? null,
+        followers: a.metadata?.connectionType === 'profile' || a.platform === 'whatsapp' ? null : a.followersCount ?? null,
         ...(counts.find((c) => c._id.toString() === a._id.toString()) || { published: 0, scheduled: 0, drafts: 0, failed: 0 }),
         unreadMessages: unread.find((c) => c._id.toString() === a._id.toString())?.unread ?? 0,
         conversations: unread.find((c) => c._id.toString() === a._id.toString())?.conversations ?? 0,
@@ -132,16 +134,20 @@ export class WorkspaceReportingService {
     };
   }
 
+  private supportedMetrics(account: Pick<SocialAccount, 'platform' | 'metadata'>): (keyof typeof NO_METRICS)[] {
+    return account.metadata?.connectionType === 'profile' ? []
+      : account.platform === 'facebook' ? ['followers', 'pageLikes', 'views', 'likes', 'engagements']
+      : account.platform === 'instagram' ? ['followers', 'views', 'reach', 'likes', 'comments', 'shares', 'engagements']
+      : account.platform === 'threads' ? ['followers', 'views', 'likes', 'comments', 'shares', 'engagements'] : [];
+  }
+
   async accountMetrics(query: ReportingQueryDto, userId: string) {
     await this.authorize(query.workspaceId, userId);
     if (!query.accountId) throw new NotFoundException('Choose a connected account.');
     const account = await this.accounts.findOne({ _id: new Types.ObjectId(query.accountId), workspaceId: new Types.ObjectId(query.workspaceId), isDeleted: false }).lean();
     if (!account) throw new NotFoundException('Connected account not found in this workspace.');
-    const empty = { followers: null, pageLikes: null, views: null, reach: null, likes: null, comments: null, shares: null, clicks: null, engagements: null };
-    const supportedMetrics: (keyof typeof empty)[] = account.metadata?.connectionType === 'profile' ? []
-      : account.platform === 'facebook' ? ['followers', 'pageLikes', 'views', 'likes', 'engagements']
-      : account.platform === 'instagram' ? ['followers', 'views', 'reach', 'likes', 'comments', 'shares', 'engagements']
-      : account.platform === 'threads' ? ['followers', 'views', 'likes', 'comments', 'shares', 'engagements'] : [];
+    const empty = NO_METRICS;
+    const supportedMetrics = this.supportedMetrics(account);
     if (account.metadata?.connectionType === 'profile') return { ...empty, supportedMetrics, availability: 'unsupported', note: 'Personal Facebook profiles support assisted sharing. Audience and engagement insights are not available for this account type.', fetchedAt: null };
     if (account.status !== 'active') return { ...empty, supportedMetrics, availability: 'reconnect', note: 'Reconnect this account to refresh platform metrics.', fetchedAt: null };
     if (!this.providers.hasProvider(account.platform)) return { ...empty, supportedMetrics, availability: 'unsupported', note: 'Live insights are not yet supported for this platform.', fetchedAt: null };
@@ -149,14 +155,21 @@ export class WorkspaceReportingService {
     const cached = this.cache.get(key);
     if (cached && cached.expires > Date.now()) return cached.value;
     if (this.cache.size >= 500) this.cache.delete(this.cache.keys().next().value!);
-    const value = (async () => {
-      const result: { [K in keyof typeof empty]: number | null } & { supportedMetrics: (keyof typeof empty)[]; availability: string; note: string; fetchedAt: string | null } = { ...empty, supportedMetrics, availability: 'unavailable', note: '', fetchedAt: null };
+    const days = query.timeframe === '7d' ? 7 : query.timeframe === '90d' ? 90 : 30;
+    const endDate = new Date(); const startDate = new Date(endDate);
+    startDate.setUTCHours(0, 0, 0, 0); startDate.setUTCDate(startDate.getUTCDate() - days + 1);
+    const value = this.fetchMetrics(account, startDate, endDate);
+    this.cache.set(key, { expires: Date.now() + 300_000, value });
+    return value;
+  }
+
+  /** Asks the platform for one account's numbers in a period. Never throws: missing numbers are null, with a note. */
+  async fetchMetrics(account: SocialAccount & { _id: unknown }, startDate: Date, endDate: Date) {
+      const supportedMetrics = this.supportedMetrics(account);
+      const result: { [K in keyof typeof NO_METRICS]: number | null } & { supportedMetrics: typeof supportedMetrics; availability: string; note: string; fetchedAt: string | null } = { ...NO_METRICS, supportedMetrics, availability: 'unavailable', note: '', fetchedAt: null };
       try {
         const token = decryptToken(account.accessTokenEncrypted);
-        const days = query.timeframe === '7d' ? 7 : query.timeframe === '90d' ? 90 : 30;
         const provider = this.providers.getProvider(account.platform);
-        const endDate = new Date(); const startDate = new Date(endDate);
-        startDate.setUTCHours(0, 0, 0, 0); startDate.setUTCDate(startDate.getUTCDate() - days + 1);
         const fetchProfile = async (): Promise<{ followers_count?: number; fan_count?: number } | null> => {
           if (account.platform === 'facebook') return this.facebook.getPageDetails(account.platformAccountId, token);
           if (account.platform === 'instagram' && this.instagram) return this.instagram.getAccountDetails(account.platformAccountId, token);
@@ -165,7 +178,7 @@ export class WorkspaceReportingService {
         };
         const [profile, insights] = await Promise.allSettled([
           fetchProfile(),
-          provider.getAnalytics?.({ accountId: account._id.toString(), workspaceId: query.workspaceId, userId, platform: account.platform, platformAccountId: account.platformAccountId, accessToken: token, metadata: account.metadata }, { startDate, endDate }),
+          provider.getAnalytics?.({ accountId: String(account._id), workspaceId: String(account.workspaceId), userId: String(account.userId), platform: account.platform, platformAccountId: account.platformAccountId, accessToken: token, metadata: account.metadata }, { startDate, endDate }),
         ]);
         if (profile.status === 'fulfilled' && profile.value) {
           result.followers = profile.value.followers_count ?? null;
@@ -188,8 +201,5 @@ export class WorkspaceReportingService {
         if (result.availability !== 'available') result.note = available ? 'Some supported metrics could not be retrieved. Check this account’s permissions or try again later.' : 'No platform metrics could be retrieved. Check this account’s permissions and connection.';
       } catch { result.note = 'Platform metrics could not be refreshed. Check the account connection and try again.'; }
       return result;
-    })();
-    this.cache.set(key, { expires: Date.now() + 300_000, value });
-    return value;
   }
 }

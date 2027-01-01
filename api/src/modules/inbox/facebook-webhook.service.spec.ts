@@ -100,7 +100,7 @@ describe('FacebookWebhookService', () => {
   });
 
   describe('feed changes (push notifications)', () => {
-    it('notifies about a new comment on a published post, linking to the post', async () => {
+    it('notifies about a new comment on a published post, linking to its comments', async () => {
       const summary = await service.handlePayload({
         object: 'page',
         entry: [
@@ -123,7 +123,7 @@ describe('FacebookWebhookService', () => {
           category: 'engagement',
             accountIds: [account._id.toString()],
           message: 'Love it!',
-          link: '/user/posts/view/POST_DB_ID',
+          link: expect.stringMatching(/^\/user\/inbox\?view=comments&post=POST_DB_ID&account=/),
           platforms: ['facebook'],
           eventType: 'comment',
           eventKey: expect.stringMatching(/^facebook:/),

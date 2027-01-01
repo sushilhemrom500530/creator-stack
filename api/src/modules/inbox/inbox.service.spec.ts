@@ -1,5 +1,6 @@
 import { Types } from 'mongoose';
-import { InboxService, MESSENGER_REPLY_WINDOW_MS, previewText } from './inbox.service';
+import { InboxService, previewText } from './inbox.service';
+import { REPLY_WINDOW_MS as MESSENGER_REPLY_WINDOW_MS } from './channels';
 import { MessageDirection } from './schemas/conversation.schema';
 import { SocialAccountStatus, SocialPlatform } from '../social-accounts/schemas/social-account.schema';
 import { encryptToken } from '../../common/utils';
@@ -67,7 +68,7 @@ describe('InboxService (Facebook Messenger)', () => {
       create: jest.fn().mockImplementation(async (doc) => ({ _id: new Types.ObjectId(), ...doc })),
       findOneAndUpdate: jest.fn(),
     };
-    workspaceModel = { exists: jest.fn().mockResolvedValue({ _id: workspaceId }) };
+    workspaceModel = { findOne: jest.fn().mockResolvedValue({ _id: workspaceId, ownerId: new Types.ObjectId(userId), members: [] }) };
     socialAccountModel = { findOne: jest.fn().mockResolvedValue(account) };
     socialAccountsService = { markNeedsReauth: jest.fn() };
     notificationsService = {
@@ -90,6 +91,7 @@ describe('InboxService (Facebook Messenger)', () => {
       notificationsService,
       facebookClient,
       mediaModel,
+      {} as any,
     );
   });
 
@@ -123,7 +125,7 @@ describe('InboxService (Facebook Messenger)', () => {
 
   it('declines personal inbox sync before sending any request to Facebook', async () => {
     socialAccountModel.findOne.mockResolvedValue({ ...account, metadata: { connectionType: 'profile' } });
-    await expect(service.syncFacebookConversations(userId, accountId.toString())).rejects.toThrow(/Only Facebook Pages/);
+    await expect(service.syncFacebookConversations(userId, accountId.toString())).rejects.toThrow(/cannot import older messages/);
   });
 
   it('imports history in batches and returns only the continuation cursor', async () => {
@@ -136,7 +138,7 @@ describe('InboxService (Facebook Messenger)', () => {
     };
     messageModel.bulkWrite = jest.fn().mockResolvedValue({ upsertedCount: 1 });
     const result = await service.syncFacebookConversations(userId, accountId.toString(), { includeHistory: true, after: 'start' });
-    expect(facebookClient.getPageConversations).toHaveBeenCalledWith('PAGE_1', 'PAGE_TOKEN', 5, 20, 'start');
+    expect(facebookClient.getPageConversations).toHaveBeenCalledWith('PAGE_1', 'PAGE_TOKEN', 5, 20, 'start', 'MESSENGER');
     expect(messageModel.bulkWrite).toHaveBeenCalledWith([{
       updateOne: expect.objectContaining({ filter: { platformMessageId: 'm1', socialAccountId: accountId }, upsert: true }),
     }], { ordered: false });
@@ -248,7 +250,7 @@ describe('InboxService (Facebook Messenger)', () => {
     expect(received).toHaveBeenCalledWith({ workspaceId: workspaceId.toString(), conversationId: conversationId.toString() });
     expect(other).not.toHaveBeenCalled();
     a.unsubscribe(); b.unsubscribe();
-    workspaceModel.exists.mockResolvedValue(null);
+    workspaceModel.findOne.mockResolvedValue(null);
     await expect(service.watchWorkspace(userId, workspaceId.toString())).rejects.toThrow('Workspace access denied');
   });
 
@@ -279,7 +281,7 @@ describe('InboxService (Facebook Messenger)', () => {
     });
 
     it('rejects users outside the workspace', async () => {
-      workspaceModel.exists.mockResolvedValue(null);
+      workspaceModel.findOne.mockResolvedValue(null);
       await expect(service.sendReply(userId, conversationId.toString(), { text: 'Hi' })).rejects.toThrow(/access denied/);
     });
 
@@ -357,7 +359,7 @@ describe('InboxService (Facebook Messenger)', () => {
     it('does not signal typing outside the reply window or to users outside the workspace', async () => {
       conversation.lastInboundAt = new Date(Date.now() - MESSENGER_REPLY_WINDOW_MS - 1);
       expect(await service.setTyping(userId, conversationId.toString(), true)).toEqual({ success: false });
-      workspaceModel.exists.mockResolvedValue(null);
+      workspaceModel.findOne.mockResolvedValue(null);
       await expect(service.setTyping(userId, conversationId.toString(), true)).rejects.toThrow(/access denied/);
       expect(facebookClient.sendMessengerAction).not.toHaveBeenCalled();
     });

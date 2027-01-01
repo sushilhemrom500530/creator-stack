@@ -4,6 +4,7 @@ import { getConnectionToken } from '@nestjs/mongoose';
 import { Test } from '@nestjs/testing';
 import { socialConfig } from '../../config';
 import { SocialProvidersModule } from '../../providers/social';
+import { CommonModule } from '../../common/common.module';
 import { InboxModule } from './inbox.module';
 import { InboxController } from './inbox.controller';
 import { FacebookWebhookController } from './facebook-webhook.controller';
@@ -30,6 +31,7 @@ describe('Inbox / Publishing module wiring', () => {
       imports: [
         ConfigModule.forRoot({ isGlobal: true, load: [socialConfig], ignoreEnvFile: true }),
         FakeMongoConnectionModule,
+        CommonModule,
         SocialProvidersModule,
         InboxModule,
         PostsModule,

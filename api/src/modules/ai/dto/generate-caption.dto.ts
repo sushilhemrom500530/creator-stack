@@ -1,15 +1,17 @@
+import { Transform } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsEnum, IsNotEmpty, IsOptional, IsString } from 'class-validator';
+import { IsEnum, IsMongoId, IsNotEmpty, IsOptional, IsString, MaxLength } from 'class-validator';
 
 export class GenerateCaptionDto {
   @ApiProperty({ example: '66a123456789abcdef123456' })
-  @IsString()
-  @IsNotEmpty()
+  @IsMongoId()
   workspaceId: string;
 
   @ApiProperty({ example: 'Launch of our AI social scheduling platform' })
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   @IsString()
   @IsNotEmpty()
+  @MaxLength(4000)
   topic: string;
 
   @ApiPropertyOptional({

@@ -20,9 +20,10 @@ import {
     Zap,
     Users,
 } from "lucide-react";
-import { FaGoogle, FaFacebook } from "react-icons/fa6";
+import SocialLogin from "../social-login";
 import Logo from "@/components/reuseable/logo";
 import { authApi } from "@/lib/api";
+import { saveSession } from "@/lib/session";
 
 const COUNTRIES = [
     { value: "US", label: "United States" },
@@ -57,6 +58,13 @@ export default function RegisterContent() {
     const [countdown, setCountdown] = useState(180); // 3 minutes
     const [isResending, setIsResending] = useState(false);
 
+    // Invitation links carry the invited address.
+    useEffect(() => {
+        const invited = new URLSearchParams(window.location.search).get("email");
+        // eslint-disable-next-line react-hooks/set-state-in-effect -- only known in the browser
+        if (invited) setEmail(invited);
+    }, []);
+
     // OTP Timer
     useEffect(() => {
         if (step !== "otp") return;
@@ -75,8 +83,8 @@ export default function RegisterContent() {
             return;
         }
 
-        if (password.length < 6) {
-            message.warning("Password must be at least 6 characters long.");
+        if (password.length < 8) {
+            message.warning("Password must be at least 8 characters long.");
             return;
         }
 
@@ -124,14 +132,7 @@ export default function RegisterContent() {
             });
 
             if (res?.accessToken) {
-                localStorage.setItem("token", res.accessToken);
-                localStorage.setItem("accessToken", res.accessToken);
-                if (res.user) {
-                    localStorage.setItem("user", JSON.stringify(res.user));
-                }
-
-                // Set cookie for Next.js middleware
-                document.cookie = `accessToken=${res.accessToken}; path=/; max-age=${7 * 24 * 60 * 60}; SameSite=Lax`;
+                saveSession(res.accessToken, res.user);
 
                 message.success("Account verified successfully! Welcome to CreatorStack! 🎉");
                 router.push("/user/dashboard");
@@ -272,33 +273,7 @@ export default function RegisterContent() {
 
                     {step === "form" ? (
                         <>
-                            {/* Social Signup */}
-                            <div className="grid grid-cols-2 gap-3">
-                                <button
-                                    type="button"
-                                    onClick={() => message.info("Google OAuth signup initialized")}
-                                    className="btn flex items-center justify-center gap-2.5 px-4 py-2.5 border border-slate-200 hover:border-slate-300 rounded-xl text-sm font-semibold text-slate-700 bg-white hover:bg-slate-50 transition shadow-sm cursor-pointer"
-                                >
-                                    <FaGoogle className="w-4 h-4 text-red-500" />
-                                    <span>Google</span>
-                                </button>
-                                <button
-                                    type="button"
-                                    onClick={() => message.info("Facebook OAuth signup initialized")}
-                                    className="btn flex items-center justify-center gap-2.5 px-4 py-2.5 border border-slate-200 hover:border-slate-300 rounded-xl text-sm font-semibold text-slate-700 bg-white hover:bg-slate-50 transition shadow-sm cursor-pointer"
-                                >
-                                    <FaFacebook className="w-4 h-4 text-blue-600" />
-                                    <span>Facebook</span>
-                                </button>
-                            </div>
-
-                            {/* Divider */}
-                            <div className="relative flex items-center justify-center">
-                                <div className="w-full border-t border-slate-200" />
-                                <span className="bg-white px-4 text-xs font-semibold text-slate-400 uppercase tracking-wider absolute">
-                                    Or register with email
-                                </span>
-                            </div>
+                            <SocialLogin divider="Or register with email" />
 
                             {/* Form */}
                             <form onSubmit={handleRegister} className="space-y-4">
@@ -343,7 +318,7 @@ export default function RegisterContent() {
                                     <Input
                                         size="large"
                                         type={showPassword ? "text" : "password"}
-                                        placeholder="At least 6 characters"
+                                        placeholder="At least 8 characters"
                                         prefix={<Lock className="w-4 h-4 text-slate-400 mr-2" />}
                                         suffix={
                                             <button

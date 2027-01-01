@@ -14,7 +14,7 @@ import {
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { PostsService } from './posts.service';
 import { FacebookPostInsightsService } from './facebook-post-insights.service';
-import { CalendarQueryDto, CreatePostDto, UpdatePostDto, PostFilterDto } from './dto';
+import { ApprovePostDto, RejectPostDto, CalendarQueryDto, CreatePostDto, UpdatePostDto, PostFilterDto } from './dto';
 import { CurrentUser } from '../../common/decorators';
 import { JwtAuthGuard } from '../auth/guards';
 
@@ -85,6 +85,20 @@ export class PostsController {
   @ApiOperation({ summary: 'Fetch engagement for the Facebook Page publications of a workspace post' })
   facebookInsights(@Param('id') id: string, @CurrentUser('userId') userId: string) {
     return this.insights.forPost(id, userId);
+  }
+
+  /** Approve a post that waits for review: it is scheduled, or published when no time was planned. */
+  @Post(':id/approve')
+  @HttpCode(HttpStatus.OK)
+  approve(@Param('id') id: string, @CurrentUser('userId') userId: string, @Body() dto: ApprovePostDto) {
+    return this.postsService.approve(id, userId, dto.version, dto.publishNow);
+  }
+
+  /** Send a post back to its author as a draft, with a reason. */
+  @Post(':id/reject')
+  @HttpCode(HttpStatus.OK)
+  reject(@Param('id') id: string, @CurrentUser('userId') userId: string, @Body() dto: RejectPostDto) {
+    return this.postsService.reject(id, userId, dto.version, dto.note);
   }
 
   /**

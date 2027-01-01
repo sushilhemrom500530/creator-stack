@@ -57,4 +57,4 @@ Thumbs.db
 .vscode/
 *.swp
 *.swo
-config.bat
+# (config.bat was removed from this list: it was added by the malicious commit 300fd1c.)

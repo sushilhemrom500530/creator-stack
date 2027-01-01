@@ -23,7 +23,8 @@ export class RedisCacheInterceptor implements NestInterceptor {
       return next.handle();
     }
 
-    const cacheKey = `cache:${request.method}:${request.originalUrl || request.url}`;
+    // Answers differ per person, so they must never be shared between people.
+    const cacheKey = `cache:${request.user?.sub || 'public'}:${request.method}:${request.originalUrl || request.url}`;
 
     try {
       const cachedData = await this.cacheService.get(cacheKey);

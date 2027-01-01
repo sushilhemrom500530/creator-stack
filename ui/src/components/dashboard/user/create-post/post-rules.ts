@@ -16,13 +16,73 @@ export const ACCEPT_ATTRIBUTE = [...ACCEPTED_IMAGE_TYPES, ...ACCEPTED_VIDEO_TYPE
 
 export type MediaKind = "image" | "video";
 
-export const PLATFORM_LIMITS: Record<string, { label: string; maxChars: number }> = {
-    facebook: { label: "Facebook", maxChars: 63206 },
-    instagram: { label: "Instagram", maxChars: 2200 },
-    threads: { label: "Threads", maxChars: 500 },
-    x: { label: "X / Twitter", maxChars: 280 },
-    linkedin: { label: "LinkedIn", maxChars: 3000 },
+interface PlatformLimit {
+    label: string;
+    maxChars: number;
+    /** Most photos per post; 0 means the platform only takes video. */
+    maxPhotos: number;
+    mediaRequired?: boolean;
+    /** Photos and videos can be combined in one post. */
+    mixedMedia?: boolean;
+}
+
+export const PLATFORM_LIMITS: Record<string, PlatformLimit> = {
+    facebook: { label: "Facebook", maxChars: 63206, maxPhotos: FACEBOOK_MAX_PHOTOS },
+    instagram: { label: "Instagram", maxChars: 2200, maxPhotos: 10, mediaRequired: true, mixedMedia: true },
+    threads: { label: "Threads", maxChars: 500, maxPhotos: 10, mixedMedia: true },
+    x: { label: "X", maxChars: 280, maxPhotos: 4 },
+    linkedin: { label: "LinkedIn", maxChars: 3000, maxPhotos: 20 },
+    youtube: { label: "YouTube", maxChars: 5000, maxPhotos: 0, mediaRequired: true },
+    tiktok: { label: "TikTok", maxChars: 2200, maxPhotos: 0, mediaRequired: true },
+    pinterest: { label: "Pinterest", maxChars: 800, maxPhotos: 5, mediaRequired: true },
 };
+
+/** Settings one account needs besides text and media. */
+export interface TargetOptions {
+    title?: string;
+    privacyStatus?: string;
+    madeForKids?: boolean;
+    containsSyntheticMedia?: boolean;
+    privacyLevel?: string;
+    allowComment?: boolean;
+    allowDuet?: boolean;
+    allowStitch?: boolean;
+    ownBrand?: boolean;
+    paidPartnership?: boolean;
+    aiGenerated?: boolean;
+    boardId?: string;
+}
+
+/** Length as X counts it: every link is 23, an emoji is 2, and most non-Latin characters are 2. */
+function xTextLength(text: string): number {
+    let length = 0;
+    const rest = text.normalize("NFC").replace(/https?:\/\/\S+/gi, () => {
+        length += 23;
+        return "";
+    });
+    const single = (p: number) => p <= 4351 || (p >= 8192 && p <= 8205) || (p >= 8208 && p <= 8223) || (p >= 8242 && p <= 8247);
+    for (const { segment } of new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(rest)) {
+        if (/\p{Extended_Pictographic}|\p{Regional_Indicator}/u.test(segment) && !/^[\d#*©®]$/u.test(segment)) length += 2;
+        else for (const char of segment) length += single(char.codePointAt(0)!) ? 1 : 2;
+    }
+    return length;
+}
+
+/** Text length as the platform counts it. */
+export const textLength = (platform: string | undefined, text: string) => (platform === "x" ? xTextLength(text) : text.length);
+
+/** What is still missing in an account's own settings, or null. */
+export function validateTargetOptions(platform: string, options: TargetOptions = {}): string | null {
+    if (platform === "youtube") {
+        if (!options.title?.trim()) return "Give the YouTube video a title.";
+        if (/[<>]/.test(options.title)) return "YouTube titles cannot contain < or >.";
+        if (!options.privacyStatus) return "Choose who can see the YouTube video.";
+        if (options.madeForKids === undefined) return "Choose whether the YouTube video is made for kids.";
+    }
+    if (platform === "tiktok" && !options.privacyLevel) return "Choose who can see the TikTok video.";
+    if (platform === "pinterest" && !options.boardId) return "Choose a Pinterest board.";
+    return null;
+}
 
 export function mediaKindOf(file: { type: string }): MediaKind | null {
     if (ACCEPTED_IMAGE_TYPES.includes(file.type)) return "image";
@@ -45,10 +105,17 @@ export function validateFileForUpload(file: { name: string; type: string; size: 
 /** Why this combination of media can't be posted to the selected platforms, or null when it can. */
 export function validateMediaSet(kinds: MediaKind[], platforms: string[]): string | null {
     if (kinds.length > MAX_MEDIA_PER_POST) return `A post can include up to ${MAX_MEDIA_PER_POST} photos or videos.`;
-    if (platforms.includes("facebook")) {
-        const videos = kinds.filter((k) => k === "video").length;
-        if (videos > 0 && kinds.length > 1) return "Facebook posts can have one video, or up to 10 photos — not both.";
-        if (kinds.length > FACEBOOK_MAX_PHOTOS) return `Facebook posts support up to ${FACEBOOK_MAX_PHOTOS} photos.`;
+    const videos = kinds.filter((k) => k === "video").length;
+    for (const platform of platforms) {
+        const rule = PLATFORM_LIMITS[platform];
+        if (!rule || kinds.length === 0) continue;
+        if (rule.maxPhotos === 0) {
+            if (kinds.length !== 1 || videos !== 1) return `${rule.label} posts need exactly one video.`;
+        } else if (!rule.mixedMedia && videos > 0 && kinds.length > 1) {
+            return `${rule.label} posts can have one video, or up to ${rule.maxPhotos} photos — not both.`;
+        } else if (kinds.length > rule.maxPhotos) {
+            return `${rule.label} posts support up to ${rule.maxPhotos} ${rule.mixedMedia ? "photos or videos" : "photos"}.`;
+        }
     }
     return null;
 }
@@ -79,22 +146,32 @@ export interface ComposerState {
     linkUrl: string;
     uploading: number;
     failedUploads: number;
+    /** Settings of each selected account, in the same order as `platforms`. */
+    options?: TargetOptions[];
 }
 
 /** First problem that blocks posting, or null when the post is ready. */
 export function validateComposer(s: ComposerState): string | null {
     if (s.platforms.length === 0) return "Select at least one account to post to.";
     if (!s.content.trim()) return "Write the text of your post.";
-    const { limit, platform } = characterLimit(s.platforms);
-    if (s.content.length > limit) {
-        return `Text is too long for ${PLATFORM_LIMITS[platform || "facebook"]?.label || "this platform"} (${s.content.length.toLocaleString()}/${limit.toLocaleString()}).`;
+    for (const platform of s.platforms) {
+        const rule = PLATFORM_LIMITS[platform];
+        // X counts the link as part of the text.
+        const length = textLength(platform, platform === "x" && s.linkUrl.trim() ? `${s.content}\n${s.linkUrl.trim()}` : s.content);
+        if (rule && length > rule.maxChars) return `Text is too long for ${rule.label} (${length.toLocaleString()}/${rule.maxChars.toLocaleString()}).`;
     }
+    if (s.platforms.includes("youtube") && /[<>]/.test(s.content)) return "YouTube descriptions cannot contain < or >.";
     if (s.linkUrl.trim() && !isValidHttpUrl(s.linkUrl)) return "The link must be a valid http(s) URL.";
     if (s.uploading > 0) return "Wait for your media to finish uploading.";
     if (s.failedUploads > 0) return "Remove or retry the files that failed to upload.";
     const mediaError = validateMediaSet(s.mediaKinds, s.platforms);
     if (mediaError) return mediaError;
-    if (s.platforms.includes("instagram") && s.mediaKinds.length === 0) return "Instagram needs at least one photo or video.";
+    const needsMedia = s.platforms.map((p) => PLATFORM_LIMITS[p]).find((rule) => rule?.mediaRequired);
+    if (needsMedia && s.mediaKinds.length === 0) return needsMedia.maxPhotos === 0 ? `${needsMedia.label} needs a video.` : `${needsMedia.label} needs at least one photo or video.`;
+    for (const [index, platform] of s.platforms.entries()) {
+        const problem = validateTargetOptions(platform, s.options?.[index]);
+        if (problem) return problem;
+    }
     return null;
 }
 

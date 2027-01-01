@@ -132,7 +132,7 @@ export class FacebookOAuth {
     });
 
     try {
-      const response = await fetch(`${url}?${params.toString()}`, { method: 'GET' });
+      const response = await fetch(`${url}?${params.toString()}`, { method: 'GET', signal: AbortSignal.timeout(30_000) });
       const data = await response.json();
 
       if (!response.ok || data.error) {
@@ -163,7 +163,7 @@ export class FacebookOAuth {
     });
 
     try {
-      const response = await fetch(`${url}?${params.toString()}`, { method: 'GET' });
+      const response = await fetch(`${url}?${params.toString()}`, { method: 'GET', signal: AbortSignal.timeout(30_000) });
       const data = await response.json();
 
       if (!response.ok || data.error) {

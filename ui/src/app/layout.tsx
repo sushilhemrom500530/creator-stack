@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
+import { connection } from "next/server";
 import { Geist, Geist_Mono } from "next/font/google";
 import "../styles/style.globals.css";
+import AntdStyleLayer from "@/providers/antd-theme/style-layer";
 import { ThemeProvider } from "@/providers/mode-theme";
 
 const geistSans = Geist({
@@ -38,11 +40,13 @@ export const metadata: Metadata = {
 };
 
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  // Pages are made per visit: the security policy in proxy.ts gives every one its own script nonce.
+  await connection();
   return (
     <html
       lang="en"
@@ -50,7 +54,7 @@ export default function RootLayout({
     >
       <body className="min-h-full flex flex-col">
         <ThemeProvider>
-          {children}
+          <AntdStyleLayer>{children}</AntdStyleLayer>
         </ThemeProvider>
       </body>
     </html>

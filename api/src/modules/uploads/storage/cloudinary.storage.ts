@@ -1,6 +1,7 @@
 import { Injectable, Logger, BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as crypto from 'crypto';
+import { extensionFor } from '../file-content.util';
 import { StorageProvider, UploadResult } from './storage.interface';
 
 export interface CloudinaryCredentials {
@@ -80,7 +81,7 @@ export class CloudinaryStorageProvider implements StorageProvider {
     const signed = { folder, timestamp, unique_filename: 'true', use_filename: 'false' };
 
     const formData = new FormData();
-    formData.append('file', new Blob([new Uint8Array(file.buffer)], { type: file.mimetype }), file.originalname);
+    formData.append('file', new Blob([new Uint8Array(file.buffer.buffer as ArrayBuffer, file.buffer.byteOffset, file.buffer.length)], { type: file.mimetype }), `upload${extensionFor(file.mimetype)}`);
     formData.append('api_key', apiKey);
     formData.append('timestamp', String(timestamp));
     formData.append('folder', folder);

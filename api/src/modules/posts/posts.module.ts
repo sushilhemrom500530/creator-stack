@@ -8,10 +8,15 @@ import { Workspace, WorkspaceSchema } from '../workspaces/schemas/workspace.sche
 import { SocialAccount, SocialAccountSchema } from '../social-accounts/schemas/social-account.schema';
 import { PublishingModule } from '../publishing/publishing.module';
 
+import { Media, MediaSchema } from '../uploads/schemas/media.schema';
+import { NotificationsModule } from '../notifications/notifications.module';
+
 @Module({
   imports: [
+    NotificationsModule,
     MongooseModule.forFeature([
       { name: Post.name, schema: PostSchema },
+      { name: Media.name, schema: MediaSchema },
       { name: Workspace.name, schema: WorkspaceSchema },
       { name: SocialAccount.name, schema: SocialAccountSchema },
     ]),

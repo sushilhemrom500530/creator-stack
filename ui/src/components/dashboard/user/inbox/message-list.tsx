@@ -3,6 +3,8 @@
 import { Fragment } from "react";
 import { Image } from "antd";
 import { AlertCircle, FileText, RefreshCw } from "lucide-react";
+import { channelOf } from "./channels";
+import PrivateFile from "./private-file";
 import { UiMessage, isHttpUrl, needsSeparator, sameGroup, separatorTime } from "./inbox-utils";
 
 export function Avatar({ name, url, size = 40 }: { name?: string | null; url?: string | null; size?: number }) {
@@ -30,8 +32,8 @@ function LinkedText({ text }: { text: string }) {
     })}</>;
 }
 
-function Attachment({ item, out }: { item: UiMessage["attachments"][number]; out: boolean }) {
-    if (!isHttpUrl(item.url)) return <p className="rounded-2xl bg-slate-100 px-3.5 py-2 text-sm text-slate-500 dark:bg-zinc-800 dark:text-zinc-400">Attachment unavailable. Open it in Messenger.</p>;
+function Attachment({ item, out, channel }: { item: UiMessage["attachments"][number]; out: boolean; channel: string }) {
+    if (!isHttpUrl(item.url)) return <p className="rounded-2xl bg-slate-100 px-3.5 py-2 text-sm text-slate-500 dark:bg-zinc-800 dark:text-zinc-400">Attachment unavailable. Open it in {channel}.</p>;
     if (item.type === "sticker") {
         // eslint-disable-next-line @next/next/no-img-element
         return <img src={item.url} alt="Sticker" className="h-24 w-24 object-contain" />;
@@ -50,13 +52,15 @@ function Attachment({ item, out }: { item: UiMessage["attachments"][number]; out
 
 const STATUS_LABEL: Record<string, string> = { sent: "Sent", delivered: "Delivered", read: "Seen", failed: "Not delivered" };
 
-export default function MessageList({ messages, participant, onRetry, onDiscard }: {
+export default function MessageList({ platform, messages, participant, onRetry, onDiscard }: {
+    platform?: string;
     messages: UiMessage[];
     participant: { name?: string | null; url?: string | null };
     onRetry: (id: string) => void;
     onDiscard: (id: string) => void;
 }) {
-    // Like Messenger, delivery state is shown once, under the newest message we sent.
+    const channel = channelOf(platform);
+    // Like in the apps themselves, delivery state is shown once, under the newest message we sent.
     const lastSent = [...messages].reverse().find((m) => m.direction === "outbound" && !m.pending && !m.failed)?._id;
 
     return (
@@ -76,14 +80,16 @@ export default function MessageList({ messages, participant, onRetry, onDiscard 
                         <div className={`flex items-end gap-2 ${out ? "justify-end" : "justify-start"} ${joinsPrev ? "mt-0.5" : needsSeparator(prev, m) ? "" : "mt-3"}`}>
                             {!out && <div className="w-7 shrink-0">{!joinsNext && <Avatar name={participant.name} url={participant.url} size={28} />}</div>}
                             <div title={new Date(m.sentAt).toLocaleString()} className={`flex min-w-0 max-w-[78%] flex-col gap-1 sm:max-w-[68%] ${out ? "items-end" : "items-start"} ${m.pending ? "opacity-70" : ""}`}>
-                                <span className="sr-only">{out ? "You" : participant.name || "Facebook user"}, {separatorTime(m.sentAt)}:</span>
+                                <span className="sr-only">{out ? "You" : participant.name || channel.person}, {separatorTime(m.sentAt)}:</span>
                                 {m.text && (
                                     <div className={`max-w-full whitespace-pre-wrap rounded-[18px] px-3.5 py-2 text-[15px] leading-snug [overflow-wrap:anywhere] ${corners} ${out ? "bg-blue-600 text-white" : "bg-slate-100 text-slate-900 dark:bg-zinc-800 dark:text-zinc-100"}`}>
                                         <LinkedText text={m.text} />
                                     </div>
                                 )}
-                                {m.attachments?.map((a, n) => <Attachment key={n} item={a} out={out} />)}
-                                {!m.text && !m.attachments?.length && <p className="rounded-[18px] bg-slate-100 px-3.5 py-2 text-sm italic text-slate-500 dark:bg-zinc-800 dark:text-zinc-400">This message can only be viewed in Messenger.</p>}
+                                {m.attachments?.map((a, n) => a.mediaId
+                                    ? <PrivateFile key={n} messageId={m._id} index={n} type={a.type} name={a.name} />
+                                    : <Attachment key={n} item={a} out={out} channel={channel.label} />)}
+                                {!m.text && !m.attachments?.length && <p className="rounded-[18px] bg-slate-100 px-3.5 py-2 text-sm italic text-slate-500 dark:bg-zinc-800 dark:text-zinc-400">{m.unsent ? "This message was unsent." : `This message can only be viewed in ${channel.label}.`}</p>}
                             </div>
                         </div>
                         {m.pending && <p className="mt-1 text-right text-xs text-slate-500 dark:text-zinc-400">{uploading ? `Uploading ${m.progress ?? 0}%` : "Sending…"}</p>}
@@ -94,7 +100,8 @@ export default function MessageList({ messages, participant, onRetry, onDiscard 
                                 <button type="button" onClick={() => onDiscard(m._id)} className="cursor-pointer font-semibold text-slate-600 underline dark:text-zinc-300">Delete</button>
                             </div>
                         )}
-                        {m._id === lastSent && <p className="mt-1 text-right text-xs text-slate-500 dark:text-zinc-400">{STATUS_LABEL[m.status] || "Sent"}</p>}
+                        {m.status === "failed" && !m.failed && <p className="mt-1 flex items-center justify-end gap-1 text-right text-xs text-red-700 dark:text-red-300"><AlertCircle className="h-3.5 w-3.5 shrink-0" />{m.errorMessage || "Not delivered"}</p>}
+                        {m._id === lastSent && m.status !== "failed" && <p className="mt-1 text-right text-xs text-slate-500 dark:text-zinc-400">{STATUS_LABEL[m.status] || "Sent"}</p>}
                     </li>
                 );
             })}

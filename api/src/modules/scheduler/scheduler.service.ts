@@ -5,6 +5,7 @@ import { Model, Types } from 'mongoose';
 import { Post, PostDocument, PostStatus, PostTargetStatus } from '../posts/schemas/post.schema';
 import { PublishingService } from '../publishing/publishing.service';
 import { SocialAccount, SocialAccountDocument, SocialAccountStatus } from '../social-accounts/schemas/social-account.schema';
+import { WorkspacesService } from '../workspaces/workspaces.service';
 import { SocialAccountsService } from '../social-accounts/social-accounts.service';
 
 /** Max posts claimed per scheduler cycle. */
@@ -22,6 +23,7 @@ export class SchedulerService {
     @InjectModel(SocialAccount.name) private readonly socialAccountModel: Model<SocialAccountDocument>,
     private readonly publishingService: PublishingService,
     private readonly socialAccountsService: SocialAccountsService,
+    private readonly workspaces: WorkspacesService,
   ) {}
 
   /**
@@ -45,7 +47,7 @@ export class SchedulerService {
         // picked up by exactly one of them, so it is never published twice.
         const claimed = await this.postModel
           .findOneAndUpdate(
-            { status: PostStatus.SCHEDULED, scheduledAt: { $lte: new Date() }, isDeleted: false },
+            { status: PostStatus.SCHEDULED, scheduledAt: { $lte: new Date() }, isDeleted: false, 'approval.state': { $ne: 'pending' } },
             { $set: { status: PostStatus.PUBLISHING } },
             { sort: { scheduledAt: 1 }, new: true },
           )
@@ -53,7 +55,7 @@ export class SchedulerService {
         if (!claimed) break;
 
         try {
-          await this.publishingService.publishPost(claimed._id);
+          await this.publishingService.publishPost(claimed._id, { claimed: true });
           processedCount++;
         } catch (error: any) {
           this.logger.error(`Failed to publish scheduled post [${claimed._id}]: ${error.message}`);
@@ -120,6 +122,7 @@ export class SchedulerService {
    */
   @Cron(CronExpression.EVERY_DAY_AT_MIDNIGHT)
   async processTokenRefresh(): Promise<void> {
+    await this.workspaces.switchOffDeleted().catch((error: Error) => this.logger.warn(`Could not clean up deleted workspaces: ${error.message}`));
     this.logger.log('Starting daily social account token health check...');
     const sevenDaysFromNow = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
 

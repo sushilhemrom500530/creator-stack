@@ -10,7 +10,8 @@ import { DatabaseService } from './database.service';
       imports: [ConfigModule],
       useFactory: (configService: ConfigService) => ({
         uri: configService.get<string>('database.uri'),
-        autoIndex: process.env.NODE_ENV !== 'production',
+        // Unique indexes stop duplicate accounts and events, so production needs them as well.
+        autoIndex: true,
         maxPoolSize: 50,
         serverSelectionTimeoutMS: 5000,
         socketTimeoutMS: 10000,

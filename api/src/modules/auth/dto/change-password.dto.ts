@@ -1,4 +1,4 @@
-import { IsNotEmpty, IsString, MinLength } from 'class-validator';
+import { IsNotEmpty, IsString, MaxLength, MinLength } from 'class-validator';
 
 export class ChangePasswordDto {
   @IsString()
@@ -7,6 +7,8 @@ export class ChangePasswordDto {
 
   @IsString()
   @IsNotEmpty({ message: 'New password is required' })
-  @MinLength(6, { message: 'New password must be at least 6 characters long' })
+  @MinLength(8, { message: 'New password must be at least 8 characters long' })
+  // bcrypt ignores everything after 72 bytes.
+  @MaxLength(72, { message: 'Password can be at most 72 characters long' })
   newPassword: string;
 }

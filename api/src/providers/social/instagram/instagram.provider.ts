@@ -1,4 +1,6 @@
 import { Injectable, Logger, BadRequestException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { FacebookClient } from '../facebook/facebook.client';
 import { SocialPlatform } from '../../../modules/social-accounts/schemas/social-account.schema';
 import { SocialProvider } from '../social-provider.interface';
 import {
@@ -10,9 +12,12 @@ import {
   AnalyticsParams,
   AnalyticsResult,
   AuthorizationUrlOptions,
+  SocialAccountRef,
+  AccountConnectedResult,
 } from '../social-provider.types';
 import { InstagramOAuth } from './instagram.oauth';
 import { InstagramClient } from './instagram.client';
+import { isVideoUrl } from '../shared/platform-http';
 
 @Injectable()
 export class InstagramProvider implements SocialProvider {
@@ -22,7 +27,28 @@ export class InstagramProvider implements SocialProvider {
   constructor(
     private readonly instagramOAuth: InstagramOAuth,
     private readonly instagramClient: InstagramClient,
+    private readonly facebookClient: FacebookClient,
+    private readonly config: ConfigService,
   ) {}
+
+  /** Instagram messages and comments arrive through the webhook subscription of the linked Facebook Page. */
+  async onAccountConnected(account: SocialAccountContext): Promise<AccountConnectedResult> {
+    const pageId = account.metadata?.facebookPageId;
+    if (!pageId || !this.config.get<boolean>('social.meta.inboxPermissions')) return { metadata: {} };
+    let webhookError: string | null = null;
+    try {
+      if (!(await this.facebookClient.subscribePageToWebhooks(pageId, account.accessToken))) webhookError = 'Instagram did not confirm message delivery.';
+    } catch (error: any) {
+      webhookError = error.message || 'Instagram messages could not be switched on.';
+    }
+    return { metadata: { webhooksSubscribed: !webhookError, webhookError } };
+  }
+
+  async onAccountDisconnected(account: SocialAccountContext): Promise<void> {
+    if (account.metadata?.facebookPageId && account.metadata.webhooksSubscribed) {
+      await this.facebookClient.unsubscribePageFromWebhooks(account.metadata.facebookPageId, account.accessToken);
+    }
+  }
 
   /**
    * Generates Instagram OAuth Authorization URL.
@@ -46,34 +72,23 @@ export class InstagramProvider implements SocialProvider {
       );
     }
 
-    // Default to the first linked Instagram account
-    const primary = linked[0];
-    const tokenExpiresAt = longLived.expires_in
-      ? new Date(Date.now() + longLived.expires_in * 1000)
-      : new Date(Date.now() + 60 * 24 * 60 * 60 * 1000);
-
-    return {
-      accessToken: primary.page.access_token, // Permanent Page Access Token manages the linked Instagram account
-      refreshToken: longLived.access_token, // Long-Lived User Token
+    const tokenExpiresAt = new Date(Date.now() + (longLived.expires_in || 60 * 24 * 60 * 60) * 1000);
+    // Every Instagram account shared in the login is connected, each with its own Page's token.
+    const [primary, ...others] = linked.map(({ page, instagramAccount: ig }): TokenResult => ({
+      accessToken: page.access_token,
+      refreshToken: longLived.access_token, // long-lived user token
       expiresIn: longLived.expires_in,
       tokenExpiresAt,
-      metadata: {
-        instagramUserId: primary.instagramAccount.id,
-        instagramUsername: primary.instagramAccount.username,
-        instagramName: primary.instagramAccount.name,
-        facebookPageId: primary.page.id,
-        facebookPageName: primary.page.name,
-        discoveredAccounts: linked.map((l) => ({
-          igId: l.instagramAccount.id,
-          igUsername: l.instagramAccount.username,
-          igName: l.instagramAccount.name,
-          profilePicture: l.instagramAccount.profile_picture_url,
-          followers: l.instagramAccount.followers_count || 0,
-          pageId: l.page.id,
-          pageName: l.page.name,
-        })),
+      profile: {
+        platformAccountId: ig.id,
+        accountName: ig.name || ig.username,
+        username: ig.username,
+        profilePictureUrl: ig.profile_picture_url,
+        followersCount: ig.followers_count,
       },
-    };
+      metadata: { instagramUserId: ig.id, instagramUsername: ig.username, facebookPageId: page.id, facebookPageName: page.name },
+    }));
+    return { ...primary, additionalAccounts: others };
   }
 
   /**
@@ -92,15 +107,20 @@ export class InstagramProvider implements SocialProvider {
   /**
    * Refreshes Instagram access tokens.
    */
-  async refreshToken(userLongLivedToken: string): Promise<TokenResult> {
+  async refreshToken(userLongLivedToken: string, account?: SocialAccountRef): Promise<TokenResult> {
     const linked = await this.instagramOAuth.fetchLinkedInstagramAccounts(userLongLivedToken);
     if (!linked || linked.length === 0) {
       throw new BadRequestException('Failed to refresh Instagram account: No linked business accounts found.');
     }
 
-    const primary = linked[0];
+    // One login can manage several Instagram accounts: never hand this one another account's token.
+    const match = account?.platformAccountId ? linked.find((l) => l.instagramAccount.id === account.platformAccountId) : linked[0];
+    if (!match) {
+      throw new BadRequestException('This Instagram account is no longer linked to a Facebook Page you manage.');
+    }
     return {
-      accessToken: primary.page.access_token,
+      accessToken: match.page.access_token,
+      metadata: { facebookPageId: match.page.id, facebookPageName: match.page.name },
       refreshToken: userLongLivedToken,
       tokenExpiresAt: new Date(Date.now() + 60 * 24 * 60 * 60 * 1000),
     };
@@ -128,32 +148,24 @@ export class InstagramProvider implements SocialProvider {
     }
 
     try {
-      const mediaUrl = post.mediaUrls[0];
-      const isVideo = post.options?.isVideo || mediaUrl.match(/\.(mp4|mov|avi)$/i);
+      const urls = post.mediaUrls;
+      const create = (fields: Record<string, string>) => this.instagramClient.createContainer(igUserId, pageAccessToken, fields);
+      const media = (url: string): Record<string, string> => isVideoUrl(url)
+        ? { media_type: urls.length > 1 ? 'VIDEO' : 'REELS', video_url: url }
+        : { image_url: url };
+      const caption: Record<string, string> = post.content ? { caption: post.content } : {};
       let containerId: string;
 
-      // 1. Create Media Container
-      if (isVideo) {
-        const isReel = post.options?.isReel !== false; // Default to Reel format
-        const containerRes = await this.instagramClient.createVideoContainer(
-          igUserId,
-          pageAccessToken,
-          mediaUrl,
-          post.content,
-          isReel,
-        );
-        containerId = containerRes.id;
+      if (urls.length === 1) {
+        containerId = (await create({ ...media(urls[0]), ...caption })).id;
       } else {
-        const containerRes = await this.instagramClient.createImageContainer(
-          igUserId,
-          pageAccessToken,
-          mediaUrl,
-          post.content,
-        );
-        containerId = containerRes.id;
+        // Carousel: every item is prepared first, and all must be ready before they can be combined.
+        const items = await Promise.all(urls.map((url) => create({ ...media(url), is_carousel_item: 'true' })));
+        await Promise.all(items.map((item) => this.instagramClient.pollContainerStatus(item.id, pageAccessToken)));
+        containerId = (await create({ media_type: 'CAROUSEL', children: items.map((item) => item.id).join(','), ...caption })).id;
       }
 
-      // 2. Poll Container Status until ready (video transcoding or image validation)
+      // 2. Wait until Instagram has processed the media
       await this.instagramClient.pollContainerStatus(containerId, pageAccessToken);
 
       // 3. Publish the ready container
@@ -164,7 +176,7 @@ export class InstagramProvider implements SocialProvider {
       return {
         success: true,
         platformPostId: publishRes.id,
-        platformPostUrl: `https://www.instagram.com/p/${publishRes.id}`,
+        platformPostUrl: await this.instagramClient.getPermalink(publishRes.id, pageAccessToken),
         publishedAt: new Date(),
       };
     } catch (error: any) {

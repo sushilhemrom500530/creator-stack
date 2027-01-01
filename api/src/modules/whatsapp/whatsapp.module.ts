@@ -1,18 +1,12 @@
 import { Module } from '@nestjs/common';
-import { MongooseModule } from '@nestjs/mongoose';
+import { InboxModule } from '../inbox/inbox.module';
+import { SocialAccountsModule } from '../social-accounts/social-accounts.module';
 import { WhatsAppController } from './whatsapp.controller';
 import { WhatsAppService } from './whatsapp.service';
-import { WhatsAppClient } from './whatsapp.client';
-import { Workspace, WorkspaceSchema } from '../workspaces/schemas/workspace.schema';
 
 @Module({
-  imports: [
-    MongooseModule.forFeature([
-      { name: Workspace.name, schema: WorkspaceSchema },
-    ]),
-  ],
+  imports: [InboxModule, SocialAccountsModule],
   controllers: [WhatsAppController],
-  providers: [WhatsAppService, WhatsAppClient],
-  exports: [WhatsAppService, WhatsAppClient],
+  providers: [WhatsAppService],
 })
 export class WhatsAppModule {}

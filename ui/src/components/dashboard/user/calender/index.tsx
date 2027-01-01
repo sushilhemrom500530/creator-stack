@@ -2,13 +2,14 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { Modal, Spin } from "antd";
+import { App, Modal, Spin } from "antd";
 import { CalendarDays, ChevronLeft, ChevronRight, Plus } from "lucide-react";
 import { postsApi, type CalendarEntry } from "@/lib/api";
 import { Select } from "@/components/reuseable/form-controls";
 import WorkspaceContent from "../shared/workspace-content";
 import AccountScopePicker, { useAccountScope } from "../shared/account-scope";
 import { addDays, calendarPeriod, dayKey, dayLabel, platformName, statuses, timeLabel, type CalendarView } from "./calendar-utils";
+import { canMove, onDay, reschedule } from "./reschedule";
 import PostPreview from "./post-preview";
 
 const control = "btn rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900";
@@ -41,6 +42,20 @@ function WorkspaceCalendar({ workspaceId }: { workspaceId: string }) {
     const [retry, setRetry] = useState(0);
     const [snapshot, setSnapshot] = useState<{ key: string; entries: CalendarEntry[] } | null>(null);
     const [problem, setProblem] = useState<{ key: string; message: string } | null>(null);
+
+    const { message } = App.useApp();
+    const [dragged, setDragged] = useState<CalendarEntry | null>(null);
+    const [dropDay, setDropDay] = useState("");
+    const drop = async (day: Date) => {
+        setDropDay("");
+        setDragged(null);
+        if (!dragged || dayKey(day) === dayKey(new Date(dragged.calendarAt))) return;
+        const at = onDay(dragged.calendarAt, day);
+        const show = (calendarAt: string) => setSnapshot((s) => s && { ...s, entries: s.entries.map((e) => (e._id === dragged._id ? { ...e, calendarAt } : e)) });
+        show(at.toISOString());
+        try { message.success(await reschedule(dragged._id, dragged.status, at)); setRetry((n) => n + 1); }
+        catch (error) { show(dragged.calendarAt); message.error(error instanceof Error ? error.message : "The post could not be moved."); }
+    };
 
     const { start, end, days } = calendarPeriod(anchor, view);
     const from = start.toISOString();
@@ -101,7 +116,7 @@ function WorkspaceCalendar({ workspaceId }: { workspaceId: string }) {
             if (author.id === "me" ? !p.isMine : author.id && p.userId?._id !== author.id) continue;
             if (p.status === "scheduled") totals.scheduled++;
             if (p.status === "published") totals.published++;
-            if (["failed", "partially_published", "awaiting_share"].includes(p.status)) totals.attention++;
+            if (["failed", "partially_published", "awaiting_share", "pending_approval"].includes(p.status)) totals.attention++;
             const date = dayKey(new Date(p.calendarAt));
             const group = byDay.get(date) || [];
             group.push(p);
@@ -169,11 +184,11 @@ function WorkspaceCalendar({ workspaceId }: { workspaceId: string }) {
                         const posts = byDay.get(date) || [];
                         const isToday = date === today;
                         const limit = view === "week" ? 8 : 3;
-                        return <div key={date} className={`min-w-0 border-t border-r border-slate-100 p-1 last:border-r-0 sm:p-2 dark:border-zinc-800 ${view === "week" ? "min-h-48" : "min-h-20 sm:min-h-32"} ${day.getMonth() !== anchor.getMonth() && view === "month" ? "bg-slate-50 dark:bg-zinc-950" : ""}`}>
+                        return <div key={date} data-day={date} onDragOver={(e) => { if (dragged) { e.preventDefault(); setDropDay(date); } }} onDrop={(e) => { e.preventDefault(); void drop(day); }} className={`min-w-0 ${dropDay === date ? "outline-2 -outline-offset-2 outline-primary " : ""}border-t border-r border-slate-100 p-1 last:border-r-0 sm:p-2 dark:border-zinc-800 ${view === "week" ? "min-h-48" : "min-h-20 sm:min-h-32"} ${day.getMonth() !== anchor.getMonth() && view === "month" ? "bg-slate-50 dark:bg-zinc-950" : ""}`}>
                             <button aria-label={`${dayLabel(day)}, ${posts.length} posts`} aria-current={isToday ? "date" : undefined} onClick={() => setSelectedDay(day)} className={`btn flex h-7 w-7 items-center justify-center rounded-full text-xs font-semibold ${isToday ? "bg-primary text-white" : "hover:bg-primary/10"}`}>{day.getDate()}</button>
                             {posts.length > 0 && <button onClick={() => setSelectedDay(day)} className="btn mt-1 rounded bg-primary/10 px-1.5 py-0.5 text-xs font-semibold text-primary">{posts.length}<span className="hidden sm:inline"> {posts.length === 1 ? "post" : "posts"}</span></button>}
                             <div className="mt-1 hidden space-y-1 sm:block">{posts.slice(0, limit).map((p) =>
-                                <button key={p._id} onClick={() => openPost(p._id)} title={p.preview} className={`btn block w-full rounded-md px-2 py-1 text-left ${statuses[p.status].color}`}>
+                                <button key={p._id} draggable={canMove(p)} onDragStart={(e) => { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", p.preview); setDragged(p); }} onDragEnd={() => { setDragged(null); setDropDay(""); }} onClick={() => openPost(p._id)} title={p.preview} className={`btn block w-full ${canMove(p) ? "cursor-grab" : ""} rounded-md px-2 py-1 text-left ${statuses[p.status].color}`}>
                                     <span className="block truncate text-xs">{timeLabel(p.calendarAt)} · {statuses[p.status].label}</span>
                                     <span className="block truncate text-xs font-semibold">{p.preview}</span>
                                 </button>)}
@@ -188,8 +203,8 @@ function WorkspaceCalendar({ workspaceId }: { workspaceId: string }) {
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><p className="text-sm text-slate-500">{byDay.get(dayKey(selectedDay))?.length || 0} posts{hasFilters ? " matching filters" : " planned for this day"}</p><Link href={`/user/create-post?date=${selectedDay.getFullYear()}-${String(selectedDay.getMonth() + 1).padStart(2, "0")}-${String(selectedDay.getDate()).padStart(2, "0")}`} className="btn rounded-lg bg-primary px-3 py-2 text-sm font-semibold text-white">Create post for this day</Link></div>
             {byDay.has(dayKey(selectedDay)) ? <Entries entries={byDay.get(dayKey(selectedDay))!} open={openPost} /> : <p>No posts for this day{hasFilters ? " with these filters" : ""}.</p>}
         </Modal>}
-        <p className="text-xs text-slate-500 dark:text-zinc-400">This calendar contains posts managed in Creator Stack. Scheduled posts appear on their planned day, published posts on their publication day, and drafts on the day they were created. Each post is counted once. Times use {Intl.DateTimeFormat().resolvedOptions().timeZone}.</p>
-        {selectedPost && <PostPreview key={selectedPost} id={selectedPost} accountId={accountId} platform={platform} entry={snapshot?.key === key ? snapshot.entries.find((p) => p._id === selectedPost) : undefined} onClose={() => setSelectedPost("")} />}
+        <p className="text-xs text-slate-500 dark:text-zinc-400">This calendar contains posts managed in Creator Stack. Scheduled posts appear on their planned day, published posts on their publication day, and drafts on the day they were created. Drag a scheduled post to another day to move it, or open it to pick an exact time. Each post is counted once. Times use {Intl.DateTimeFormat().resolvedOptions().timeZone}.</p>
+        {selectedPost && <PostPreview key={selectedPost} id={selectedPost} accountId={accountId} platform={platform} entry={snapshot?.key === key ? snapshot.entries.find((p) => p._id === selectedPost) : undefined} onMoved={() => { setSelectedPost(""); setRetry((n) => n + 1); }} onClose={() => setSelectedPost("")} />}
     </div>;
 }
 

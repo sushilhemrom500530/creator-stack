@@ -96,7 +96,7 @@ function Library({ workspaceId }: { workspaceId: string }) {
                 }
                 setUpload({ name: file.name, progress: 0, index: index + 1, total: files.length });
                 try {
-                    await uploadsApi.uploadCloudinary(file, workspaceId, { signal: controller.signal, onProgress: (progress) => { if (!controller.signal.aborted) setUpload({ name: file.name, progress, index: index + 1, total: files.length }); } });
+                    await uploadsApi.upload(file, workspaceId, { signal: controller.signal, onProgress: (progress) => { if (!controller.signal.aborted) setUpload({ name: file.name, progress, index: index + 1, total: files.length }); } });
                     completed++;
                 } catch (err) { if (!controller.signal.aborted) errors.push(`${file.name}: ${err instanceof Error ? err.message : "Upload failed."}`); }
             }

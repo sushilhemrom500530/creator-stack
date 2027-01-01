@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { Observable } from 'rxjs';
 import { tap } from 'rxjs/operators';
+import { pathOnly } from '../utils/request-path.util';
 
 @Injectable()
 export class LoggingInterceptor implements NestInterceptor {
@@ -21,7 +22,7 @@ export class LoggingInterceptor implements NestInterceptor {
       .handle()
       .pipe(
         tap(() =>
-          this.logger.log(`${method} ${url} ${Date.now() - now}ms`),
+          this.logger.log(`${method} ${pathOnly(url)} ${Date.now() - now}ms`),
         ),
       );
   }

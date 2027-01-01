@@ -17,9 +17,10 @@ import {
     Share2,
     BarChart3,
 } from "lucide-react";
-import { FaGoogle, FaFacebook } from "react-icons/fa6";
+import SocialLogin from "../social-login";
 import Logo from "@/components/reuseable/logo";
 import { authApi } from "@/lib/api";
+import { homePathFor, safeRedirect, saveSession } from "@/lib/session";
 
 function LoginForm() {
     const { message } = App.useApp();
@@ -57,23 +58,11 @@ function LoginForm() {
             });
 
             if (res?.accessToken) {
-                localStorage.setItem("token", res.accessToken);
-                localStorage.setItem("accessToken", res.accessToken);
-                if (res.user) {
-                    localStorage.setItem("user", JSON.stringify(res.user));
-                }
-
-                // Set cookie for Next.js middleware
-                document.cookie = `accessToken=${res.accessToken}; path=/; max-age=${7 * 24 * 60 * 60}; SameSite=Lax`;
+                saveSession(res.accessToken, res.user);
 
                 message.success(`Welcome back, ${res.user?.name || "Creator"}! 🚀`);
 
-                const isAdmin = res.user?.roles?.includes("admin") || res.user?.roles?.includes("super_admin");
-                if (isAdmin) {
-                    router.push("/admin/dashboard");
-                } else {
-                    router.push("/user/dashboard");
-                }
+                router.push(safeRedirect(new URLSearchParams(window.location.search).get("redirect"), homePathFor(res.user)));
             }
         } catch (err: any) {
             message.error(err.message || "Invalid credentials. Please try again.");
@@ -93,7 +82,7 @@ function LoginForm() {
             const res = await authApi.forgotPassword({ email: forgotEmail.trim().toLowerCase() });
             setResetToken(res.resetToken);
             setForgotStep("otp");
-            message.success("6-digit verification code sent to your email!");
+            message.success("If an account exists for this email, a 6-digit code is on its way.");
         } catch (err: any) {
             message.error(err.message || "Failed to send reset code.");
         } finally {
@@ -109,7 +98,7 @@ function LoginForm() {
         setIsForgotLoading(true);
         try {
             const res = await authApi.verifyForgotOtp({ resetToken, otp: forgotOtp });
-            setVerifiedToken(res.verifiedToken);
+            setVerifiedToken(res.resetToken);
             setForgotStep("reset");
             message.success("Code verified! Enter your new password.");
         } catch (err: any) {
@@ -120,13 +109,13 @@ function LoginForm() {
     };
 
     const handleResetPassword = async () => {
-        if (newPassword.length < 6) {
-            message.warning("Password must be at least 6 characters long.");
+        if (newPassword.length < 8) {
+            message.warning("Password must be at least 8 characters long.");
             return;
         }
         setIsForgotLoading(true);
         try {
-            await authApi.resetPassword({ verifiedToken, newPassword });
+            await authApi.resetPassword({ resetToken: verifiedToken, newPassword });
             message.success("Password reset successfully! You can now log in.");
             setForgotModalVisible(false);
             setForgotStep("email");
@@ -212,33 +201,7 @@ function LoginForm() {
                         </p>
                     </div>
 
-                    {/* Social Login Buttons */}
-                    <div className="grid grid-cols-2 gap-3">
-                        <button
-                            type="button"
-                            onClick={() => message.info("Google OAuth login initialized")}
-                            className="btn flex items-center justify-center gap-2.5 px-4 py-2.5 border border-slate-200 hover:border-slate-300 rounded-xl text-sm font-semibold text-slate-700 bg-white hover:bg-slate-50 transition shadow-sm cursor-pointer"
-                        >
-                            <FaGoogle className="w-4 h-4 text-red-500" />
-                            <span>Google</span>
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => message.info("Facebook OAuth login initialized")}
-                            className="btn flex items-center justify-center gap-2.5 px-4 py-2.5 border border-slate-200 hover:border-slate-300 rounded-xl text-sm font-semibold text-slate-700 bg-white hover:bg-slate-50 transition shadow-sm cursor-pointer"
-                        >
-                            <FaFacebook className="w-4 h-4 text-blue-600" />
-                            <span>Facebook</span>
-                        </button>
-                    </div>
-
-                    {/* Divider */}
-                    <div className="relative flex items-center justify-center">
-                        <div className="w-full border-t border-slate-200" />
-                        <span className="bg-white px-4 text-xs font-semibold text-slate-400 uppercase tracking-wider absolute">
-                            Or continue with email
-                        </span>
-                    </div>
+                    <SocialLogin divider="Or continue with email" />
 
                     {/* Form */}
                     <form onSubmit={handleLogin} className="space-y-5">
@@ -417,7 +380,7 @@ function LoginForm() {
                         <div className="space-y-4">
                             <Input.Password
                                 size="large"
-                                placeholder="New password (min 6 chars)"
+                                placeholder="New password (at least 8 characters)"
                                 value={newPassword}
                                 onChange={(e) => setNewPassword(e.target.value)}
                                 className="rounded-xl py-2.5"

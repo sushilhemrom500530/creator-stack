@@ -391,8 +391,22 @@ export class FacebookClient {
     }
   }
 
+  /** Name and photo of someone who wrote to an Instagram account. Returns null if not permitted. */
+  async getInstagramUserProfile(igsid: string, pageAccessToken: string): Promise<FacebookUserProfile | null> {
+    try {
+      return await this.graphRequest<FacebookUserProfile>('GET', igsid, {
+        accessToken: pageAccessToken,
+        query: { fields: 'name,username,profile_pic' },
+        fallbackError: 'Failed to fetch Instagram user profile',
+        timeoutMs: 10_000,
+      });
+    } catch {
+      return null;
+    }
+  }
+
   /**
-   * Lists recent Messenger conversations of the Page, with their latest messages.
+   * Lists recent Messenger (or Instagram) conversations of the Page, with their latest messages.
    */
   async getPageConversations(
     pageId: string,
@@ -400,11 +414,12 @@ export class FacebookClient {
     limit = 25,
     messagesPerConversation = 20,
     after?: string,
+    platform: 'MESSENGER' | 'INSTAGRAM' = 'MESSENGER',
   ): Promise<FacebookConversationsResponse> {
     return this.graphRequest<FacebookConversationsResponse>('GET', `${pageId}/conversations`, {
       accessToken: pageAccessToken,
       query: {
-        platform: 'MESSENGER',
+        platform,
         after,
         limit,
         fields: `participants,updated_time,messages.limit(${messagesPerConversation}){${MESSAGE_FIELDS}}`,

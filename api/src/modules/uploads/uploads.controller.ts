@@ -8,16 +8,17 @@ import {
   Body,
   UseInterceptors,
   UploadedFile,
-  UploadedFiles,
   UseGuards,
   HttpCode,
   HttpStatus,
 } from '@nestjs/common';
-import { FileInterceptor, FilesInterceptor } from '@nestjs/platform-express';
-import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiConsumes, ApiQuery, ApiBody } from '@nestjs/swagger';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { Throttle } from '@nestjs/throttler';
+import { ApiTags, ApiOperation, ApiBearerAuth, ApiConsumes, ApiQuery } from '@nestjs/swagger';
 import { UploadsService, UPLOAD_LIMITS } from './uploads.service';
 import { CurrentUser } from '../../common/decorators';
 import { JwtAuthGuard } from '../auth/guards';
+import { UploadSlotsInterceptor } from './upload-slots.interceptor';
 import { GalleryQueryDto } from './gallery-query.dto';
 
 @ApiTags('Media & Uploads')
@@ -27,101 +28,19 @@ import { GalleryQueryDto } from './gallery-query.dto';
 export class UploadsController {
   constructor(private readonly uploadsService: UploadsService) {}
 
-  /**
-   * Fast upload to Cloudinary CDN (optimized f_auto,q_auto)
-   */
-  @Post('cloudinary')
-  @UseInterceptors(FileInterceptor('file', { limits: { ...UPLOAD_LIMITS, files: 1 } }))
-  @ApiConsumes('multipart/form-data')
-  @ApiOperation({ summary: 'High-speed media upload to Cloudinary CDN with automatic optimizations' })
-  @ApiBody({
-    schema: {
-      type: 'object',
-      properties: {
-        file: { type: 'string', format: 'binary' },
-        workspaceId: { type: 'string' },
-        folder: { type: 'string', default: 'creator-stack' },
-      },
-    },
-  })
-  uploadCloudinary(
-    @UploadedFile() file: Express.Multer.File,
-    @CurrentUser('userId') userId: string,
-    @Body('workspaceId') workspaceId: string,
-    @Body('folder') folder?: string,
-  ) {
-    return this.uploadsService.uploadFile(file, workspaceId, userId, 'cloudinary', folder);
-  }
-
-  /**
-   * Fast upload to AWS S3
-   */
-  @Post('s3')
-  @UseInterceptors(FileInterceptor('file', { limits: { ...UPLOAD_LIMITS, files: 1 } }))
-  @ApiConsumes('multipart/form-data')
-  @ApiOperation({ summary: 'High-speed media upload to AWS S3' })
-  @ApiBody({
-    schema: {
-      type: 'object',
-      properties: {
-        file: { type: 'string', format: 'binary' },
-        workspaceId: { type: 'string' },
-        folder: { type: 'string', default: 'creator-stack' },
-      },
-    },
-  })
-  uploadS3(
-    @UploadedFile() file: Express.Multer.File,
-    @CurrentUser('userId') userId: string,
-    @Body('workspaceId') workspaceId: string,
-    @Body('folder') folder?: string,
-  ) {
-    return this.uploadsService.uploadFile(file, workspaceId, userId, 's3', folder);
-  }
-
-  /**
-   * Batch multiple file uploads (up to 10 files simultaneously)
-   */
-  @Post('multiple')
-  @UseInterceptors(FilesInterceptor('files', 10, { limits: { ...UPLOAD_LIMITS, files: 10 } }))
-  @ApiConsumes('multipart/form-data')
-  @ApiOperation({ summary: 'High-speed batch file upload (up to 10 files)' })
-  @ApiBody({
-    schema: {
-      type: 'object',
-      properties: {
-        files: { type: 'array', items: { type: 'string', format: 'binary' } },
-        workspaceId: { type: 'string' },
-        provider: { type: 'string', enum: ['cloudinary', 's3'], default: 'cloudinary' },
-        folder: { type: 'string', default: 'creator-stack' },
-      },
-    },
-  })
-  uploadMultiple(
-    @UploadedFiles() files: Express.Multer.File[],
-    @CurrentUser('userId') userId: string,
-    @Body('workspaceId') workspaceId: string,
-    @Body('provider') provider?: 'cloudinary' | 's3',
-    @Body('folder') folder?: string,
-  ) {
-    return this.uploadsService.uploadMultipleFiles(files, workspaceId, userId, provider || 'cloudinary', folder);
-  }
-
-  /**
-   * General upload endpoint with provider selector
-   */
+  /** Uploads one file to the storage chosen for this server (MEDIA_STORAGE). The app uses this one. */
   @Post()
-  @UseInterceptors(FileInterceptor('file', { limits: { ...UPLOAD_LIMITS, files: 1 } }))
+  @Throttle({ default: { limit: 120, ttl: 60_000 } })
+  @UseInterceptors(UploadSlotsInterceptor, FileInterceptor('file', { limits: { ...UPLOAD_LIMITS, files: 1 } }))
   @ApiConsumes('multipart/form-data')
-  @ApiOperation({ summary: 'Upload media with optional provider selector' })
-  uploadGeneral(
+  @ApiOperation({ summary: 'Upload a file to the media library' })
+  upload(
     @UploadedFile() file: Express.Multer.File,
     @CurrentUser('userId') userId: string,
     @Body('workspaceId') workspaceId: string,
-    @Body('provider') provider?: 'cloudinary' | 's3',
     @Body('folder') folder?: string,
   ) {
-    return this.uploadsService.uploadFile(file, workspaceId, userId, provider || 'cloudinary', folder);
+    return this.uploadsService.uploadFile(file, workspaceId, userId, undefined, folder);
   }
 
   /**

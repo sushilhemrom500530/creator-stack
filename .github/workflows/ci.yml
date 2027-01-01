@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Transactions and change streams need a replica set, so MongoDB runs as one below.
+  NOTIFICATIONS_TEST_MONGODB_URI: mongodb://127.0.0.1:27117/?replicaSet=rs0
+
+jobs:
+  safety:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: No secrets files or hidden code in config files
+        run: bash .github/check-safety.sh
+      - run: npm audit --prefix api --omit=dev --audit-level=high
+      - run: npm audit --prefix ui --omit=dev --audit-level=high
+
+  api:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults: { run: { working-directory: api } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm, cache-dependency-path: api/package-lock.json }
+      - run: npm ci
+      - run: npx tsc --noEmit -p .
+      - run: npm test
+      - run: npm run build
+      - name: Start MongoDB
+        run: bash ../.github/start-mongodb.sh
+      - name: End-to-end tests
+        run: npm run test:e2e -- --maxWorkers=2 --testPathIgnorePatterns browser
+
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            api/package-lock.json
+            ui/package-lock.json
+      - run: npm ci --prefix api
+      - run: npm ci --prefix ui
+      - run: npx tsc --noEmit
+        working-directory: ui
+      - run: npm run build
+        working-directory: ui
+        env: { NEXT_PUBLIC_API_URL: 'http://localhost:3100/api/v1' }
+      - name: Start MongoDB, the test API and the app
+        run: |
+          bash .github/start-mongodb.sh
+          (cd api && node -r ts-node/register/transpile-only test/serve-test-app.ts > ../api.log 2>&1 &)
+          (cd ui && npx next start -p 3100 > ../ui.log 2>&1 &)
+          timeout 120 bash -c 'until curl -sf http://127.0.0.1:8099/health && curl -sf http://localhost:3100/auth/login; do sleep 2; done' > /dev/null
+      - run: npx playwright install chrome
+        working-directory: ui
+      - name: Browser tests
+        working-directory: ui
+        run: npx playwright test -c playwright.workspace.config.ts --workers=2 --fully-parallel
+        env: { TEST_API_URL: 'http://127.0.0.1:8099', WORKSPACE_TEST_UI_URL: 'http://localhost:3100' }
+      - name: Notification browser tests
+        working-directory: api
+        run: npm run test:notifications:browser
+        env: { NOTIFICATIONS_TEST_UI_URL: 'http://localhost:3100' }
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-results
+          include-hidden-files: true
+          path: |
+            ui/.tmp/workspace-browser
+            api.log
+            ui.log

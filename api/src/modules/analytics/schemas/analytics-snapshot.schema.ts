@@ -3,66 +3,48 @@ import { Document, Types } from 'mongoose';
 
 export type AnalyticsSnapshotDocument = AnalyticsSnapshot & Document;
 
+const metric = { type: Number, default: null };
+
+/** One account on one UTC day. A metric the platform did not return stays null; it is never stored as zero. */
 @Schema({ timestamps: true })
 export class AnalyticsSnapshot {
-  @Prop({ type: Types.ObjectId, ref: 'Workspace', required: true, index: true })
+  @Prop({ type: Types.ObjectId, ref: 'Workspace', required: true })
   workspaceId: Types.ObjectId;
 
-  @Prop({ type: Types.ObjectId, ref: 'SocialAccount', index: true })
-  accountId?: Types.ObjectId;
+  @Prop({ type: Types.ObjectId, ref: 'SocialAccount', required: true })
+  accountId: Types.ObjectId;
 
-  @Prop({
-    type: String,
-    enum: ['facebook', 'instagram', 'threads', 'whatsapp', 'x', 'linkedin', 'all'],
-    default: 'all',
-  })
+  @Prop({ required: true })
   platform: string;
 
-  @Prop({ required: true, default: Date.now, index: true })
+  /** Midnight UTC at the start of the day. */
+  @Prop({ required: true })
   date: Date;
 
-  @Prop({ default: 0 })
-  impressions: number;
+  /** Total at the moment of collection, shortly after the day ended. */
+  @Prop(metric)
+  followers: number | null;
 
-  @Prop({ default: 0 })
-  reach: number;
+  @Prop(metric)
+  views: number | null;
 
-  @Prop({ default: 0 })
-  clicks: number;
+  @Prop(metric)
+  reach: number | null;
 
-  @Prop({ default: 0 })
-  likes: number;
+  @Prop(metric)
+  likes: number | null;
 
-  @Prop({ default: 0 })
-  comments: number;
+  @Prop(metric)
+  comments: number | null;
 
-  @Prop({ default: 0 })
-  shares: number;
+  @Prop(metric)
+  shares: number | null;
 
-  @Prop({ default: 0 })
-  followers: number;
-
-  @Prop({ default: 0 })
-  engagementRate: number;
-
-  @Prop({
-    type: {
-      positive: { type: Number, default: 72 },
-      neutral: { type: Number, default: 21 },
-      negative: { type: Number, default: 7 },
-      score: { type: Number, default: 8.4 },
-    },
-    default: { positive: 72, neutral: 21, negative: 7, score: 8.4 },
-  })
-  sentiment: {
-    positive: number;
-    neutral: number;
-    negative: number;
-    score: number;
-  };
+  @Prop(metric)
+  engagements: number | null;
 }
 
 export const AnalyticsSnapshotSchema = SchemaFactory.createForClass(AnalyticsSnapshot);
 
-AnalyticsSnapshotSchema.index({ workspaceId: 1, date: -1 });
-AnalyticsSnapshotSchema.index({ workspaceId: 1, platform: 1 });
+AnalyticsSnapshotSchema.index({ accountId: 1, date: 1 }, { unique: true });
+AnalyticsSnapshotSchema.index({ workspaceId: 1, date: 1 });

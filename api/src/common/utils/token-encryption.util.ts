@@ -5,12 +5,13 @@ const IV_LENGTH = 12; // 96-bit IV recommended for GCM
 const AUTH_TAG_LENGTH = 16; // 128-bit auth tag
 
 /**
- * Derives a 32-byte (256-bit) encryption key from the provided secret or environment.
+ * 32-byte keys, newest first. ENCRYPTION_KEY_PREVIOUS keeps stored tokens readable after the key was changed;
+ * each token moves to the new key the next time it is renewed or reconnected.
  */
-function getEncryptionKey(): Buffer {
-  const secret = process.env.ENCRYPTION_KEY || process.env.JWT_SECRET || 'creator_stack_fallback_secret_key_32bytes!';
-  // Hash with SHA-256 to guarantee a strict 32-byte key
-  return crypto.createHash('sha256').update(secret).digest();
+function getEncryptionKeys(): Buffer[] {
+  const secrets = [process.env.ENCRYPTION_KEY || process.env.JWT_SECRET, process.env.ENCRYPTION_KEY_PREVIOUS].filter((secret): secret is string => !!secret);
+  if (!secrets.length) throw new Error('ENCRYPTION_KEY is not configured.');
+  return secrets.map((secret) => crypto.createHash('sha256').update(secret).digest());
 }
 
 /**
@@ -20,7 +21,7 @@ function getEncryptionKey(): Buffer {
 export function encryptToken(plainText: string): string {
   if (!plainText) return '';
 
-  const key = getEncryptionKey();
+  const [key] = getEncryptionKeys();
   const iv = crypto.randomBytes(IV_LENGTH);
   const cipher = crypto.createCipheriv(ALGORITHM, key, iv);
 
@@ -44,15 +45,20 @@ export function decryptToken(cipherPayload: string): string {
   }
 
   const [ivHex, encryptedHex, authTagHex] = parts;
-  const key = getEncryptionKey();
   const iv = Buffer.from(ivHex, 'hex');
   const authTag = Buffer.from(authTagHex, 'hex');
+  // A shortened tag would be far easier to forge.
+  if (authTag.length !== AUTH_TAG_LENGTH) throw new Error('Invalid encrypted token payload format');
 
-  const decipher = crypto.createDecipheriv(ALGORITHM, key, iv);
-  decipher.setAuthTag(authTag);
-
-  let decrypted = decipher.update(encryptedHex, 'hex', 'utf8');
-  decrypted += decipher.final('utf8');
-
-  return decrypted;
+  let failure: unknown;
+  for (const key of getEncryptionKeys()) {
+    try {
+      const decipher = crypto.createDecipheriv(ALGORITHM, key, iv, { authTagLength: AUTH_TAG_LENGTH });
+      decipher.setAuthTag(authTag);
+      return decipher.update(encryptedHex, 'hex', 'utf8') + decipher.final('utf8');
+    } catch (error) {
+      failure = error;
+    }
+  }
+  throw failure;
 }

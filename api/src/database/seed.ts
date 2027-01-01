@@ -3,6 +3,7 @@ dotenv.config();
 
 import mongoose, { Types } from 'mongoose';
 import * as bcrypt from 'bcrypt';
+import { randomBytes } from 'crypto';
 import { UserSchema } from '../modules/users/schemas/user.schema';
 import { WorkspaceSchema, WorkspaceRole } from '../modules/workspaces/schemas/workspace.schema';
 import { Role, Status } from '../common';
@@ -22,8 +23,13 @@ async function seed() {
   console.log('✅ Connected to MongoDB successfully.\n');
 
   const adminEmail = (process.env.ADMIN_EMAIL || 'sushil@gmail.com').toLowerCase().trim();
-  const adminPassword = process.env.ADMIN_PASSWORD || 'Sushil@123!';
-  const commonPassword = process.env.COMMON_PASSWORD || 'Sushil@123!';
+  // Demo accounts include an administrator, so the passwords are never fixed in the code. They are printed at the end.
+  if (process.env.NODE_ENV === 'production' && !process.env.ADMIN_PASSWORD) {
+    console.error('❌ Set ADMIN_PASSWORD before seeding a production database.');
+    process.exit(1);
+  }
+  const adminPassword = process.env.ADMIN_PASSWORD || randomBytes(12).toString('base64url');
+  const commonPassword = process.env.COMMON_PASSWORD || randomBytes(12).toString('base64url');
 
   const seedUsers = [
     {
@@ -263,7 +269,7 @@ async function seed() {
   console.log('─────────────────────────────────────────────────────────────────────────────');
   console.log('🎉 SEEDING COMPLETED SUCCESSFULLY!');
   console.log('─────────────────────────────────────────────────────────────────────────────');
-  console.log('\n📋 AVAILABLE LOGIN CREDENTIALS:');
+  console.log('\n📋 LOGIN CREDENTIALS (accounts that already existed keep their old password):');
   console.log('  👑 Super Admin:');
   console.log(`     Email:    ${adminEmail}`);
   console.log(`     Password: ${adminPassword}`);

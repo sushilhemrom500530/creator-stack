@@ -1,4 +1,4 @@
-import { Injectable, ExecutionContext, UnauthorizedException } from '@nestjs/common';
+import { Injectable, ExecutionContext, HttpException, UnauthorizedException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { AuthGuard } from '@nestjs/passport';
 import { IS_PUBLIC_KEY } from '../../../common/decorators/public.decorator';
@@ -30,7 +30,7 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
           throw new UnauthorizedException('Authentication token is missing.');
         }
       }
-      throw err instanceof UnauthorizedException
+      throw err instanceof HttpException
         ? err
         : new UnauthorizedException(err?.message || 'Authentication token is missing or invalid.');
     }

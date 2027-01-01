@@ -1,12 +1,10 @@
 import {
   Controller,
   Get,
-  Post,
   Patch,
   Delete,
   Param,
   Query,
-  Body,
   UseGuards,
   HttpCode,
   HttpStatus,
@@ -15,7 +13,6 @@ import {
 import type { Response } from 'express';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { NotificationsService } from './notifications.service';
-import { CreateNotificationDto } from './dto';
 import { ListNotificationsDto } from './dto/list-notifications.dto';
 import { CurrentUser } from '../../common/decorators';
 import { JwtAuthGuard } from '../auth/guards';
@@ -125,14 +122,5 @@ export class NotificationsController {
     @CurrentUser('userId') userId: string,
   ) {
     return this.notificationsService.deleteNotification(id, userId);
-  }
-
-  /**
-   * Dispatch a notification (Internal or manual trigger)
-   */
-  @Post()
-  @ApiOperation({ summary: 'Dispatch a new notification' })
-  createNotification(@Body() dto: CreateNotificationDto, @CurrentUser('userId') userId: string) {
-    return this.notificationsService.sendNotification({ ...dto, userId, workspaceId: undefined });
   }
 }

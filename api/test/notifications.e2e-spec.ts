@@ -123,7 +123,7 @@ describe('Notifications: real HTTP and MongoDB', () => {
     const stored = response.body.data.find((n: any) => n.eventType === 'comment');
     expect(stored.message).toBe(comment.trim());
     expect(stored.accountName).toBe('Test Page');
-    expect(stored.link).toMatch(/^\/user\/posts\/view\/[a-f0-9]{24}$/);
+    expect(stored.link).toMatch(/^\/user\/inbox\?view=comments&post=[a-f0-9]{24}&account=[a-f0-9]{24}$/);
     expect(new Date(stored.createdAt).getTime()).not.toBeNaN();
   });
 

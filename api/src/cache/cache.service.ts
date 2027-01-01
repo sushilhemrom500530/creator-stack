@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { RedisService } from '../redis/redis.service';
 
 interface CacheItem<T = any> {
@@ -7,13 +7,19 @@ interface CacheItem<T = any> {
 }
 
 @Injectable()
-export class CacheService {
+export class CacheService implements OnModuleDestroy {
   private readonly logger = new Logger(CacheService.name);
   private readonly memoryCache = new Map<string, CacheItem>();
 
+  private readonly purgeTimer: NodeJS.Timeout;
+
   constructor(private readonly redisService: RedisService) {
     // Purge expired memory entries every 60s
-    setInterval(() => this.purgeExpiredMemoryCache(), 60000);
+    this.purgeTimer = setInterval(() => this.purgeExpiredMemoryCache(), 60000);
+  }
+
+  onModuleDestroy() {
+    clearInterval(this.purgeTimer);
   }
 
   private purgeExpiredMemoryCache(): void {

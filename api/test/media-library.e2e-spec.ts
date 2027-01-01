@@ -52,7 +52,7 @@ describe('media library persistence and deletion', () => {
 
   it('makes composer uploads immediately available in the workspace gallery', async () => {
     storage.upload.mockResolvedValue({ publicId: 'stored-photo', url: 'https://example.invalid/photo.png', secureUrl: 'https://example.invalid/photo.png', resourceType: 'image', bytes: 4 });
-    const uploaded = await service.uploadFile({ originalname: 'Composer photo.png', mimetype: 'image/png', size: 4, buffer: Buffer.from('test') } as Express.Multer.File, f.workspaceId.toString(), f.ownerId.toString());
+    const uploaded = await service.uploadFile({ originalname: 'Composer photo.png', mimetype: 'image/png', size: 8, buffer: Buffer.from('89504e470d0a1a0a', 'hex') } as Express.Multer.File, f.workspaceId.toString(), f.ownerId.toString());
     const gallery = await service.findAll(f.workspaceId.toString(), f.ownerId.toString(), {});
     expect(gallery.data[0]._id.toString()).toBe(uploaded._id.toString());
     expect(gallery.data[0].originalName).toBe('Composer photo.png');
@@ -60,7 +60,7 @@ describe('media library persistence and deletion', () => {
 
   it.each(['audio/mpeg', 'text/csv', 'application/zip', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'])('retains %s uploads in the library and other-files totals', async (mimetype) => {
     storage.upload.mockResolvedValue({ publicId: 'stored-file', url: 'https://example.invalid/file', secureUrl: 'https://example.invalid/file', resourceType: mimetype.startsWith('audio/') ? 'video' : 'raw', bytes: 4 });
-    await service.uploadFile({ originalname: 'Library file', mimetype, size: 4, buffer: Buffer.from('test') } as Express.Multer.File, f.workspaceId.toString(), f.ownerId.toString());
+    await service.uploadFile({ originalname: 'Library file', mimetype, size: 5, buffer: Buffer.from(mimetype === 'audio/mpeg' ? 'ID3\x04\0' : mimetype === 'text/csv' ? 'a,b\n1' : 'PK\x03\x04\0', 'latin1') } as Express.Multer.File, f.workspaceId.toString(), f.ownerId.toString());
     const gallery = await service.findAll(f.workspaceId.toString(), f.ownerId.toString(), { resourceType: 'raw' });
     expect(gallery.data[0].mimeType).toBe(mimetype);
     expect(await service.summary(f.workspaceId.toString(), f.ownerId.toString())).toMatchObject({ total: 1, documents: 1, images: 0, videos: 0 });

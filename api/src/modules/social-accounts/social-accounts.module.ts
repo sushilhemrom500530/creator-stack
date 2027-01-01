@@ -4,6 +4,8 @@ import { SocialAccountsService } from './social-accounts.service';
 import { SocialAccountsController } from './social-accounts.controller';
 import { SocialAccount, SocialAccountSchema } from './schemas/social-account.schema';
 import { WorkspacesModule } from '../workspaces/workspaces.module';
+import { AuditLogModule } from '../audit-log/audit-log.module';
+import { BillingModule } from '../billing/billing.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 
 @Module({
@@ -11,7 +13,9 @@ import { NotificationsModule } from '../notifications/notifications.module';
     MongooseModule.forFeature([
       { name: SocialAccount.name, schema: SocialAccountSchema },
     ]),
+    AuditLogModule,
     WorkspacesModule,
+    BillingModule,
     NotificationsModule,
   ],
   controllers: [SocialAccountsController],

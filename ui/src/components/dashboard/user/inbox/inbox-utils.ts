@@ -1,8 +1,6 @@
 import type { InboxMessage } from "@/lib/api";
 
-export const MAX_LENGTH = 2000;
 export const MAX_FILES = 10;
-const MB = 1024 * 1024;
 
 /** A server message, or a local one still on its way (`pending`) or that did not go through (`failed`). */
 export type UiMessage = InboxMessage & {
@@ -13,17 +11,6 @@ export type UiMessage = InboxMessage & {
     mediaId?: string;
     progress?: number;
 };
-
-export const ACCEPTED_FILES = "image/jpeg,image/png,image/gif,video/mp4,video/quicktime,video/webm,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip";
-
-/** Reason Messenger would refuse this file, or null when it can be sent. */
-export function fileProblem(file: File): string | null {
-    if (file.size === 0) return `${file.name} is empty.`;
-    const image = file.type.startsWith("image/");
-    if (image && !["image/jpeg", "image/png", "image/gif"].includes(file.type)) return `${file.name}: Messenger supports JPG, PNG and GIF images.`;
-    const limit = image ? 8 : 25;
-    return file.size > limit * MB ? `${file.name} is too large. The limit is ${limit} MB for ${image ? "images" : "files"}.` : null;
-}
 
 export function attachmentKind(mime: string) {
     return mime.startsWith("image/") ? "image" : mime.startsWith("video/") ? "video" : mime.startsWith("audio/") ? "audio" : "file";

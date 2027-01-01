@@ -1,135 +1,86 @@
 # CreatorStack: Current Status & Remaining Work
 
-> **Last reviewed:** 2026-12-31, commit `b69af93` plus the uncommitted changes in the working tree.
-> **How it was checked:** by reading the code. Both apps typecheck and all 168 API unit tests pass. The e2e/Playwright tests were not run, and nothing was tested against live Meta accounts.
-> **Note:** where this file disagrees with `master_product_plan.md` or `production_workflow_schedule.md`, use this file. Those tables mark some unfinished items as complete.
+> **Last reviewed:** 2027-01-01, commit `7a752bd` plus the uncommitted changes in the working tree.
+> **How it was checked:** API unit and end-to-end tests against a real temporary MongoDB, and browser tests of the web app against the real API. **Every outside service was simulated**: nothing has been tested against live Meta, WhatsApp, LinkedIn, X, YouTube, TikTok, Pinterest, Stripe, Google, AI or S3 accounts.
+> **Note:** where this file disagrees with `master_product_plan.md` or `production_workflow_schedule.md`, use this file.
 
-**Legend:** ✅ Done · 🟡 Partly done · ❌ Not started · 🔴 Fix first
-
-When an item is finished, change `[ ]` to `[x]` and update its status in the summary.
+**Legend:** ✅ Done and tested · 🔌 Built and tested with a simulated service; needs a check with a real account · ❌ Not done
 
 ## 1. Summary
 
-| Area | API | UI | Status |
-|---|:---:|:---:|:---:|
-| Register, OTP, login | 🟡 | ✅ | 🔴 |
-| Password reset | 🟡 | ✅ | 🔴 |
-| Logout and session refresh | ❌ | 🟡 | 🔴 |
-| Permissions and route protection | 🟡 | ❌ | 🔴 |
-| Facebook, Instagram, Threads connection | ✅ | ✅ | ✅ |
-| LinkedIn, X, YouTube, TikTok, Pinterest | ❌ | 🟡 Cards only (no Pinterest) | ❌ |
-| Post composer, drafts, publish, retry | ✅ | ✅ | ✅ |
-| Instagram/Threads multi-media posts | ❌ | ❌ | ❌ |
-| Scheduling (30-second cron) | ✅ | ✅ | ✅ |
-| Calendar | ✅ | 🟡 No drag-and-drop | 🟡 |
-| Dashboard and live account metrics | ✅ | ✅ | ✅ |
-| Historical and advanced analytics | 🟡 | ❌ | 🟡 |
-| Media library (Cloudinary) | ✅ | ✅ | ✅ |
-| Inbox | 🟡 Messenger only | 🟡 Messenger only | 🟡 |
-| Notifications | ✅ | ✅ | ✅ |
-| AI assistant | 🟡 | ✅ | 🟡 |
-| WhatsApp | 🟡 | ❌ | 🟡 |
-| Workspaces and members | 🟡 | ❌ | 🟡 |
-| User profile and settings | 🟡 | ❌ | 🟡 |
-| Post approval workflow | ❌ | ❌ | ❌ |
-| Admin panel | 🟡 | 🟡 Sample data | 🟡 |
-| Billing and subscriptions | ❌ | 🟡 Sample data | ❌ |
-| CI and deployment setup | ❌ | ❌ | ❌ |
+| Area | Status |
+|---|:---:|
+| Register, OTP, login, password reset, sessions | ✅ |
+| Google and Facebook login | 🔌 |
+| Permissions and route protection | ✅ |
+| Facebook, Instagram, Threads | 🔌 New parts only: carousels, multi-media posts, comments |
+| LinkedIn, X, YouTube, TikTok, Pinterest | 🔌 |
+| Composer, drafts, publishing, retry, scheduling | ✅ |
+| Calendar with drag-and-drop | ✅ |
+| Post approval workflow | ✅ |
+| Dashboard and live account metrics | ✅ |
+| Analytics history, best times, audience, sentiment | 🔌 |
+| Media library | ✅ Cloudinary · 🔌 S3 |
+| Inbox: Messenger, Instagram, WhatsApp, comments | 🔌 |
+| Notifications | ✅ |
+| AI assistant and limits | 🔌 |
+| Workspaces, members, invites, profile and settings | ✅ |
+| Admin panel | ✅ |
+| Billing and subscriptions | 🔌 |
+| CI and deployment setup | 🔌 Written; not yet run on GitHub or built with Docker |
 
-## 2. 🔴 Fix first: security and login
+## 2. What is left: needs your accounts
 
-- [ ] **Anyone can reset any user's password.** `POST /auth/forgot-password` returns a reset token to the caller, and `POST /auth/reset-password` accepts that token without the OTP being verified. The token also contains the OTP in readable form, so both must be fixed: accept only the verified token, and keep the OTP on the server. (`api/src/modules/auth/auth.service.ts`)
-- [ ] **Deleted and deactivated users can still log in.** Login checks neither `isDeleted` nor `status`. (`api/src/modules/auth/auth.service.ts`)
-- [ ] **Any logged-in user can become admin.** `PATCH /users/:id` has no owner or role check and accepts `roles`, `status` and `email`, so users can also edit other accounts. `GET /users/:id` is also open to any logged-in user. (`api/src/modules/users/users.controller.ts`)
-- [ ] **Logout does not clear the login token.** Login saves `token` and `accessToken`, but logout and the expired-session handler remove other keys. (`ui/src/hooks/use-auth.ts`, `ui/src/lib/api.ts`)
-- [ ] **`POST /auth/logout` does not exist**, although the UI calls it. (`api/src/modules/auth/auth.controller.ts`)
-- [ ] **Workspace roles are not enforced on content.** A `viewer` can create and publish posts, because only membership is checked. The inbox, uploads, social accounts, AI and WhatsApp services have the same gap. (`api/src/modules/posts/posts.service.ts` and those services)
-- [ ] **WhatsApp webhooks accept unsigned requests.** `verifyWebhookSignature` exists but is never called, and it returns `true` when the signature is missing. (`api/src/modules/whatsapp/`)
-- [ ] **No route guard on `/user/*` and `/admin/*` pages.**
-- [ ] **The header and sidebar show a hardcoded name and email** instead of the logged-in user. (`ui/src/layout/dashboard/index.tsx`)
-
-## 3. ❌ Not started
-
-### Billing
-- [ ] Plans and subscriptions in the API
-- [ ] Stripe checkout and webhook
-- [ ] Plan limits (accounts, members, AI usage)
-- [ ] Connect the pricing page and the admin billing pages
-
-### More social platforms
-Connecting any of these currently returns "not yet implemented".
-- [ ] LinkedIn
-- [ ] X (Twitter)
-- [ ] YouTube
-- [ ] TikTok
-- [ ] Pinterest (also needs a UI card)
-
-### Other
-- [ ] Post approval workflow, including a reviewer/approver role
-- [ ] Google and Facebook login (the buttons only show a message)
-- [ ] CI pipeline and deployment configuration
-
-## 4. 🟡 Partly done
-
-### Admin panel
-Only Notifications uses the API. The other pages use sample data.
-- [ ] Dashboard
-- [ ] Users (list, create, update and delete endpoints already exist)
-- [ ] Account management
-- [ ] Workspaces
-- [ ] Connected platforms
-- [ ] Posts and post details
-- [ ] Analytics
-- [ ] AI management
-- [ ] Subscription plans and subscribers
-- [ ] Transactions
-- [ ] Reports
-- [ ] Support
-- [ ] Settings (the page is only a heading; the API keeps settings in memory, so they reset on restart)
-
-### Workspaces and user settings
-The workspace API and the password and session endpoints exist; the UI is missing.
-- [ ] Workspace switcher and create/edit screens
-- [ ] Member invite, role change and removal screens
-- [ ] Invites for people who have not registered yet (API)
-- [ ] User profile and settings page
-- [ ] Change password and active sessions screens
-
-### Sessions
-- [ ] Refresh endpoint and UI support (a refresh token is issued, but nothing can use it)
-- [ ] Make revoking a session actually end it (access tokens are not checked against sessions)
-
-### Publishing and calendar
-- [ ] Instagram carousels (only the first file is published)
-- [ ] Threads multi-media posts (only the first file is published)
-- [ ] Drag-and-drop rescheduling in the calendar
-- [ ] Real job queue, if needed (`QueueService` only writes a log line; BullMQ is not installed)
-
-### Inbox and WhatsApp
-- [x] Messenger replies with photos and files, emoji, quick replies, typing/seen signals, retry and an unread filter (tested with a mocked API; not yet with a live conversation)
+- [ ] **Urgent:** replace every secret in `api/.env`. The login secrets are published in this repository's history, and commits `300fd1c` to `4463b2c` (20 Aug to 4 Sep 2026) contained a backdoor in `api/eslint.config.ts` that could run any code on a developer's computer
+- [ ] Publish, reply and read metrics once with real Facebook, Instagram and Threads accounts
 - [ ] Turn on delivery and read receipts for Pages connected earlier: Connected Accounts → Manage → Refresh Token, once per Page
-- [ ] Instagram messages
-- [ ] Viewing and replying to comments (Facebook comments only create notifications)
-- [ ] WhatsApp screens for connecting, templates and chat
-- [ ] Save incoming WhatsApp messages and delivery updates (they are only logged)
+- [ ] Add the comment and Instagram message permissions to the Meta app, set `META_INBOX_PERMISSIONS=true`, and reconnect the accounts
+- [ ] WhatsApp: connect a number with a permanent system-user token from the same Meta app, and set the webhook
+- [ ] Create developer apps for LinkedIn, X, YouTube (Google), TikTok and Pinterest, then connect and publish once on each. TikTok posts stay private until TikTok audits the app; Pinterest trial access cannot publish public Pins
+- [ ] Stripe: add the webhook and `STRIPE_WEBHOOK_SECRET`, then run one test-mode purchase, plan change and cancellation
+- [ ] AI: set `GEMINI_API_KEY` or `OPENAI_API_KEY` and try each tool. Without one, the app says AI is unavailable
+- [ ] Google and Facebook login: add the callback addresses to both apps (see `api/.env.example`)
+- [ ] S3, if you want it instead of Cloudinary: set `MEDIA_STORAGE=s3` and upload once
+- [ ] Hosting: read [deployment.md](deployment.md). Scheduled posts need an always-running server or an outside scheduler
 
-### Analytics and AI
-- [ ] Collect daily analytics history (nothing writes snapshots)
-- [ ] Audience location, sentiment and best time to post (the endpoints return empty results)
-- [ ] Enforce the AI monthly limit (it is shown but not applied)
-- [ ] Show an error when AI is unavailable, instead of returning canned text
+## 3. Known limits
+
+- Analytics for LinkedIn, X, YouTube, TikTok and Pinterest are shown as not supported.
+- Daily history starts the day after an account is connected; past days cannot be filled in.
+- Audience location covers Instagram and Threads. Facebook is left out because Meta may have retired that metric.
+- WhatsApp files are kept by Meta for about 7 days and are not copied to the media library.
+- Each person has one subscription, which covers the workspaces they own.
+
+## 4. Completed items
+
+### Security and login
+- [x] Security review of API and web app (2027-01-01): attack tests in `api/test/hardening.e2e-spec.ts` and `ui/tests/security.spec.ts`
+- [x] Password reset requires the verified OTP; the OTP stays on the server
+- [x] Deleted and deactivated users cannot log in
+- [x] Only admins can change roles, status and other people's accounts
+- [x] Logout ends the session on the server and clears the browser
+- [x] Refresh endpoint; revoked sessions stop working at once
+- [x] Workspace roles are enforced on content, inbox, uploads, accounts, AI and WhatsApp
+- [x] WhatsApp webhooks require a valid signature
+- [x] Route guard on `/user/*` and `/admin/*`; the header shows the real user
+- [x] New passwords need at least 8 characters everywhere
+
+### Product
+- [x] Workspace switcher, create/edit, members, roles, and invites for people without an account
+- [x] Profile, password and active sessions screens
+- [x] All admin pages use the API
+- [x] Stripe plans, checkout, webhook and plan limits, connected to pricing and admin pages
+- [x] LinkedIn, X, YouTube, TikTok and Pinterest connection and publishing
+- [x] Instagram carousels and Threads multi-media posts
+- [x] Post approval with an approver role, requested changes and protection against approving a changed post
+- [x] Drag-and-drop rescheduling, plus an exact date and time in the post preview
+- [x] Instagram messages, comments, and WhatsApp connection, templates and chat with delivery status
+- [x] Daily analytics history, best posting times, audience location and message sentiment
+- [x] AI monthly limit enforced; an error is shown when AI is unavailable
+- [x] Google and Facebook login
 
 ### Infrastructure
-- [ ] S3 storage (uploads and deletes always return an error)
-- [ ] Write audit log entries (the read endpoint exists, but nothing records events)
-- [ ] Test the full flow with live Meta accounts
-
-## 5. Suggested order
-
-1. Security and login fixes (section 2)
-2. Workspace screens and user settings
-3. Admin APIs and pages, starting with users and workspaces
-4. Stripe billing
-5. LinkedIn and X
-6. Inbox and WhatsApp expansion
-7. Analytics history and the remaining items
+- [x] Job queue decision: due posts are claimed in MongoDB, which is safe with several servers. The unused `QueueService` was removed
+- [x] S3 storage
+- [x] Audit log entries for login, users, workspaces, members, connected accounts, billing, settings and support
+- [x] CI pipeline, Dockerfiles and deployment guide
