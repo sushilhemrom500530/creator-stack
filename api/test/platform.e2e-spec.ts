@@ -302,6 +302,16 @@ function fakeStripe() {
       expect((await as(customer).post('/ai/chat', { workspaceId: await workspaceOf(customer), message: 'x' }).expect(503)).body.message).toContain('turned off');
     });
 
+    it('newsletter sign-ups are stored once, without revealing who is subscribed', async () => {
+      const subscribe = (email: unknown) => ctx.http().post(api('/newsletter/subscribe')).send({ email });
+      const first = await subscribe(' Reader@Example.test ').expect(200);
+      const again = await subscribe('reader@example.test').expect(200);
+      expect(again.body.data).toEqual(first.body.data);
+      expect(await ctx.model('NewsletterSubscriber').countDocuments({ email: 'reader@example.test' })).toBe(1);
+      await subscribe('not-an-email').expect(400);
+      await subscribe({ $ne: null }).expect(400);
+    });
+
     it('maintenance keeps customers out, but not administrators or payments', async () => {
       await as(admin).patch('/settings', { maintenanceMode: true }).expect(200);
       expect((await as(customer).get('/workspaces').expect(503)).body.message).toContain('maintenance');

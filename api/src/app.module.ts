@@ -33,6 +33,7 @@ import { SettingsModule } from './modules/settings/settings.module';
 import { AuditLogModule } from './modules/audit-log/audit-log.module';
 import { HealthModule } from './modules/health/health.module';
 import { DocsModule } from './modules/docs/docs.module';
+import { NewsletterModule } from './modules/newsletter/newsletter.module';
 import { CommentsModule } from './modules/comments/comments.module';
 import { PostsModule, WhatsAppModule, PublishingModule, SchedulerModule, AiModule, AnalyticsModule, InboxModule } from './modules';
 
@@ -82,6 +83,7 @@ import { PostsModule, WhatsAppModule, PublishingModule, SchedulerModule, AiModul
     SettingsModule,
     BillingModule,
     SupportModule,
+    NewsletterModule,
     AdminModule,
     AuditLogModule,
     HealthModule,
