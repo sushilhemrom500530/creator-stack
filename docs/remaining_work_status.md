@@ -1,6 +1,6 @@
 # CreatorStack: Current Status & Remaining Work
 
-> **Last reviewed:** 2027-01-01, commit `7a752bd` plus the uncommitted changes in the working tree.
+> **Last reviewed:** 2027-01-01, after the freeze and dead-link fixes.
 > **How it was checked:** API unit and end-to-end tests against a real temporary MongoDB, and browser tests of the web app against the real API. **Every outside service was simulated**: nothing has been tested against live Meta, WhatsApp, LinkedIn, X, YouTube, TikTok, Pinterest, Stripe, Google, AI or S3 accounts.
 > **Note:** where this file disagrees with `master_product_plan.md` or `production_workflow_schedule.md`, use this file.
 
@@ -41,6 +41,7 @@
 - [ ] AI: set `GEMINI_API_KEY` or `OPENAI_API_KEY` and try each tool. Without one, the app says AI is unavailable
 - [ ] Google and Facebook login: add the callback addresses to both apps (see `api/.env.example`)
 - [ ] S3, if you want it instead of Cloudinary: set `MEDIA_STORAGE=s3` and upload once
+- [ ] Have the new Terms of Service page (`/terms`) checked by a lawyer, and make sure `support@creatorstack.io` receives email: the demo, API access and contact links write to it
 - [ ] Hosting: read [deployment.md](deployment.md). Scheduled posts need an always-running server or an outside scheduler
 
 ## 3. Known limits
@@ -50,6 +51,9 @@
 - Audience location covers Instagram and Threads. Facebook is left out because Meta may have retired that metric.
 - WhatsApp files are kept by Meta for about 7 days and are not copied to the media library.
 - Each person has one subscription, which covers the workspaces they own.
+
+- Newsletter addresses are stored in the `newslettersubscribers` collection. Nothing sends newsletters yet, and there is no screen that lists the addresses.
+- `npm run lint` reports many old style problems in `api` and `ui`. CI does not run it.
 
 ## 4. Completed items
 
@@ -64,6 +68,7 @@
 - [x] WhatsApp webhooks require a valid signature
 - [x] Route guard on `/user/*` and `/admin/*`; the header shows the real user
 - [x] New passwords need at least 8 characters everywhere
+- [x] "Keep me signed in" works: without it, the sign-in ends with the browser
 
 ### Product
 - [x] Workspace switcher, create/edit, members, roles, and invites for people without an account
@@ -78,6 +83,9 @@
 - [x] Daily analytics history, best posting times, audience location and message sentiment
 - [x] AI monthly limit enforced; an error is shown when AI is unavailable
 - [x] Google and Facebook login
+
+- [x] Requests have time limits, so a stuck server shows an error with a retry instead of loading forever
+- [x] Every button and link on the public pages leads somewhere; the newsletter forms save the address
 
 ### Infrastructure
 - [x] Job queue decision: due posts are claimed in MongoDB, which is safe with several servers. The unused `QueueService` was removed
