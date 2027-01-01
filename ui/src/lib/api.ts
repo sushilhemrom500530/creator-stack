@@ -502,6 +502,10 @@ export const workspacesApi = {
 };
 
 // Auth API Endpoints
+export const newsletterApi = {
+  subscribe: (email: string) => api.post<{ message: string }>('/newsletter/subscribe', { email }),
+};
+
 export const authApi = {
   socialProviders: () => api.get<string[]>('/auth/providers'),
   completeSocialLogin: (dto: { code: string; nonce: string }) => api.post<{ user: SessionUser; accessToken: string }>('/auth/social/complete', dto),

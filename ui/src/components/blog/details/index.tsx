@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
+import NewsletterForm from "@/components/common/newsletter-form";
 import { ArrowLeft, Clock, Calendar, Share2, Check, Sparkles, ArrowRight } from 'lucide-react';
 import { useTheme } from '@/providers/mode-theme';
 import "./index.css";
@@ -344,20 +345,15 @@ export default function BlogDetails({ blogId }: { blogId: string }) {
                                 <p className={`text-xs leading-relaxed mb-6 ${isLight ? "text-slate-600" : "text-[#a19bb0]"}`}>
                                     Get the latest AI strategy whitepapers and benchmarks delivered directly to your inbox.
                                 </p>
-                                <form className="flex flex-col gap-3" onSubmit={(e) => e.preventDefault()}>
-                                    <input
-                                        type="email"
-                                        placeholder="work@company.com"
-                                        className={`w-full rounded-xl px-4 py-3 text-xs outline-none border transition-colors ${isLight
-                                            ? "bg-slate-100 border-slate-300 text-slate-900 placeholder:text-slate-400 focus:border-violet-600"
-                                            : "bg-black/40 border-white/10 text-white placeholder:text-gray-500 focus:border-violet-500"
-                                            }`}
-                                        required
-                                    />
-                                    <button className="btn w-full bg-violet-600 hover:bg-violet-500 text-white font-bold text-xs tracking-wider uppercase py-3 rounded-xl transition-colors cursor-pointer">
-                                        Subscribe
-                                    </button>
-                                </form>
+                                <NewsletterForm
+                                    className="flex flex-col gap-3"
+                                    placeholder="work@company.com"
+                                    inputClassName={`w-full rounded-xl px-4 py-3 text-xs outline-none border transition-colors ${isLight
+                                        ? "bg-slate-100 border-slate-300 text-slate-900 placeholder:text-slate-400 focus:border-violet-600"
+                                        : "bg-black/40 border-white/10 text-white placeholder:text-gray-500 focus:border-violet-500"
+                                        }`}
+                                    buttonClassName="w-full bg-violet-600 hover:bg-violet-500 text-white font-bold text-xs tracking-wider uppercase py-3 rounded-xl transition-colors cursor-pointer"
+                                />
                             </div>
 
                             {/* Recommended Reading */}

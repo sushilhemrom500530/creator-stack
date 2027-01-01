@@ -2,6 +2,7 @@
 
 import React from "react";
 import { useTheme } from "@/providers/mode-theme";
+import NewsletterForm from "@/components/common/newsletter-form";
 import "./index.css";
 
 export default function NewsletterSection() {
@@ -22,17 +23,12 @@ export default function NewsletterSection() {
                         Receive weekly insights on AI trends, social strategy, and platform updates delivered straight to your inbox.
                     </p>
 
-                    <form className="flex flex-col sm:flex-row gap-4 max-w-lg mx-auto mb-6">
-                        <input
-                            type="email"
-                            placeholder="Email address"
-                            className={`newsletter-input ${themeClass}`}
-                            required
-                        />
-                        <button className={"btn " + (`newsletter-btn ${themeClass}`)}>
-                            Subscribe
-                        </button>
-                    </form>
+                    <NewsletterForm
+                        className="flex flex-col sm:flex-row gap-4 max-w-lg mx-auto"
+                        placeholder="Email address"
+                        inputClassName={`newsletter-input ${themeClass}`}
+                        buttonClassName={`newsletter-btn ${themeClass}`}
+                    />
 
                     <p className={`text-[11px] uppercase tracking-widest ${isLight ? "text-slate-400" : "text-[#a19bb0]/50"}`}>
                         Join 20,000+ professionals. No spam, ever.
