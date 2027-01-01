@@ -31,6 +31,16 @@ export function extractErrorMessage(data: any, status: number): string {
   return `Request failed with status ${status}`;
 }
 
+/** Publishing waits for the platforms, and an import reads many conversations: both can take minutes. */
+const SLOW_WRITES = /^\/(posts|publishing|scheduler|inbox\/accounts)(\/|$)/;
+
+/** How long to wait for an answer. Without a limit, a stuck server leaves the page loading forever. */
+function timeoutFor(endpoint: string, method: string): number {
+  if (endpoint.startsWith('/auth/') || endpoint === '/users/me') return 20_000;
+  if (method === 'GET') return 60_000;
+  return SLOW_WRITES.test(endpoint) ? 600_000 : 120_000;
+}
+
 interface RequestOptions extends RequestInit {
   params?: Record<string, string | number | boolean | undefined>;
   includeEnvelope?: boolean;
@@ -55,31 +65,46 @@ async function request<T>(endpoint: string, options: RequestOptions = {}): Promi
   }
 
   const isAuthCall = endpoint.startsWith('/auth/');
+  const method = customConfig.method || 'GET';
+  const callerSignal = customConfig.signal;
   // Reading twice is harmless, so one dropped connection does not have to become an error on screen.
   const resilientFetch = (init: RequestInit) => fetch(url, init).catch((error) => {
     if ((init.method || 'GET') !== 'GET' || init.signal?.aborted) throw error;
     return new Promise((resolve) => setTimeout(resolve, 500)).then(() => fetch(url, init));
   });
-  const send = (token: string | null) => resilientFetch({
-    ...customConfig,
-    // The refresh cookie is only needed by, and only sent to, the auth endpoints.
-    ...(isAuthCall ? { credentials: 'include' as const } : {}),
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...customConfig.headers,
-    },
-  });
+  const send = async (token: string | null) => {
+    const timeout = AbortSignal.timeout(timeoutFor(endpoint, method));
+    const signal = callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout;
+    try {
+      const response = await resilientFetch({
+        ...customConfig,
+        signal,
+        // The refresh cookie is only needed by, and only sent to, the auth endpoints.
+        ...(isAuthCall ? { credentials: 'include' as const } : {}),
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...customConfig.headers,
+        },
+      });
+      const data = await response.json().catch((error) => { if (signal.aborted) throw error; return {}; });
+      return { response, data };
+    } catch (error) {
+      if (!timeout.aborted || callerSignal?.aborted) throw error;
+      // A change may have been saved although its answer never came, so repeating it blindly could do it twice.
+      throw new Error(method === 'GET' || isAuthCall
+        ? 'The server is taking too long to answer. Please try again.'
+        : 'The server is taking too long to answer. Check whether your change was saved before trying again.');
+    }
+  };
 
   const token = await getFreshToken();
-  let response = await send(token);
+  let { response, data } = await send(token);
   if (response.status === 401 && token) {
     // The token may have expired in flight: refresh once, then repeat the request.
     const renewed = await refreshAccessToken(token);
-    if (renewed) response = await send(renewed);
+    if (renewed) ({ response, data } = await send(renewed));
   }
-
-  const data = await response.json().catch(() => ({}));
 
   if (!response.ok) {
     if (response.status === 401) redirectToLogin();
@@ -536,7 +561,7 @@ export const usersApi = {
 
 /** Downloads a file that needs the sign-in to be read. */
 async function requestBlob(endpoint: string): Promise<Blob> {
-  const response = await fetch(`${API_BASE_URL}${endpoint}`, { headers: { Authorization: `Bearer ${await getFreshToken()}` } });
+  const response = await fetch(`${API_BASE_URL}${endpoint}`, { headers: { Authorization: `Bearer ${await getFreshToken()}` }, signal: AbortSignal.timeout(120_000) });
   if (!response.ok) throw new Error(extractErrorMessage(await response.json().catch(() => ({})), response.status));
   return response.blob();
 }

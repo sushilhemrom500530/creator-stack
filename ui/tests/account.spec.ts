@@ -70,6 +70,29 @@ test('an expired access token is refreshed once and the page keeps working', asy
     expect(calls.filter((c) => c.path === '/auth/refresh')).toHaveLength(1);
 });
 
+test('a server that never answers shows an error with a retry instead of loading forever', async ({ page }) => {
+    await signIn(page);
+    await mockApi(page);
+    let stuck = true;
+    await page.route('**/api/v1/users/me', (route) => (stuck ? undefined : route.fallback()));
+    await page.goto('/user/settings');
+    await expect(page.getByText('The server is taking too long to answer. Please try again.')).toBeVisible();
+    stuck = false;
+    await page.getByRole('button', { name: 'Try again' }).click();
+    await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
+});
+
+test('login becomes usable again when the server does not answer', async ({ page }) => {
+    await mockApi(page);
+    await page.route('**/api/v1/auth/login', () => undefined);
+    await page.goto('/auth/login');
+    await page.getByPlaceholder(/@/).first().fill('tester@example.invalid');
+    await page.locator('input[type=password]').first().fill('Correct-horse-1');
+    await page.locator('form button[type=submit]').first().click();
+    await expect(page.getByText('The server is taking too long to answer. Please try again.')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Sign in to Dashboard' })).toBeEnabled();
+});
+
 test('an ended session goes to login and leaves nothing behind', async ({ page }) => {
     await signIn(page);
     await mockApi(page, (path) => ({ status: 401, data: { message: `ended ${path}` } }));

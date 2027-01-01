@@ -81,15 +81,20 @@ function expiresSoon(token: string): boolean {
   } catch { return false; }
 }
 
+const UNREACHABLE = 'Could not reach the server. Please try again.';
+/** Every tab waits for the one that is refreshing, so a request that never ends would block them all. */
+const REFRESH_TIMEOUT_MS = 15_000;
+
 let refreshing: Promise<string | null> | null = null;
 
 async function requestNewToken(staleToken: string | null): Promise<string | null> {
   // Another tab may have refreshed while this one waited for the lock.
   const current = getAuthToken();
   if (current && current !== staleToken) return current;
-  const response = await fetch(`${API_BASE_URL}/auth/refresh`, { method: 'POST', credentials: 'include' });
+  const response = await fetch(`${API_BASE_URL}/auth/refresh`, { method: 'POST', credentials: 'include', signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS) })
+    .catch(() => { throw new Error(UNREACHABLE); });
   if (response.status === 401 || response.status === 403) return null;
-  if (!response.ok) throw new Error('Could not reach the server. Please try again.');
+  if (!response.ok) throw new Error(UNREACHABLE);
   const token: string | undefined = (await response.json())?.data?.accessToken;
   // Signing out while the request was in flight wins.
   if (!token || !getStoredUser()) return null;
