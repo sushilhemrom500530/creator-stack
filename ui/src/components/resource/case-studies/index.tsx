@@ -10,7 +10,7 @@ export default function CaseStudiesSection() {
     const themeClass = isLight ? "is-light" : "is-dark";
 
     return (
-        <section className={`case-studies-section ${themeClass}`}>
+        <section id="case-studies" className={`case-studies-section scroll-mt-20 ${themeClass}`}>
             <div className="text-center mb-16">
                 <h2 className={`case-studies-title ${themeClass}`}>Case Studies</h2>
                 <p className={`case-studies-sub ${themeClass}`}>

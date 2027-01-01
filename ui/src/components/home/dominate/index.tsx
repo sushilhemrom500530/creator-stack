@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { Sparkles, PlaySquare, Activity, ArrowRight } from "lucide-react";
 import { TypingEffect } from "@/components/typing-effect";
 import { useTheme } from "@/providers/mode-theme";
@@ -37,10 +38,10 @@ export function DominateSection() {
                             <p className={`dominate-card-desc mb-6 pr-4 ${themeClass}`}>
                                 Our neural architecture doesn't just suggest — it architects. Plan 30 days of high-converting content across 15 platforms in under 3 minutes.
                             </p>
-                            <button className={"btn " + (`dominate-action-btn group/btn ${themeClass}`)}>
+                            <Link href="/solutions" className={"btn " + (`dominate-action-btn group/btn ${themeClass}`)}>
                                 Explore Neural Engine
                                 <ArrowRight className="dominate-action-btn-icon group-hover/btn:translate-x-1.5" />
-                            </button>
+                            </Link>
                         </div>
                         {/* Mockup Right Side */}
                         <div className={`dominate-mockup-box w-full md:w-[260px] h-[160px] ${themeClass}`}>

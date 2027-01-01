@@ -35,7 +35,7 @@ export function ThreeStepSection() {
     ];
 
     return (
-        <section className={`three-step-section ${themeClass}`}>
+        <section id="how-it-works" className={`three-step-section scroll-mt-20 ${themeClass}`}>
             <div className={`three-step-glow-top ${themeClass}`} />
             <div className={`three-step-glow-bottom ${themeClass}`} />
 
