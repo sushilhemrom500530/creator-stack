@@ -15,7 +15,13 @@ while IFS= read -r file; do
   if awk 'length > 1000 { found = 1 } END { exit !found }' "$file"; then echo "Very long line, possibly hidden code: $file"; bad=1; fi
 done <<< "$configs"
 
+# Hidden code is usually one huge line, in any kind of file. In December 2026 it came in files named "init".
+while IFS= read -r file; do
+  if awk 'length > 5000 { found = 1 } END { exit !found }' "$file"; then echo "Very long line, possibly hidden code: $file"; bad=1; fi
+done < <(git grep -Il '' -- ':!*package-lock.json' ':!*.svg')
+
 for file in api/package.json ui/package.json; do
+  if grep -nE '"(predev|dev|prebuild|build|prestart|start|watch)": *"[^"]*(node +(\./)?[A-Za-z0-9_-]+( |"|$)|&&|;|\|)' "$file"; then echo "^ Unexpected command in a script of $file"; bad=1; fi
   if grep -nE '"(pre|post)?install"|"prepare"' "$file"; then echo "^ Install script in $file"; bad=1; fi
 done
 
