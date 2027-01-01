@@ -1,3 +1,6 @@
+/* Ant Design sits below Tailwind utilities, so a class such as `bg-primary` always wins over a component style. */
+@layer theme, base, antd, components, utilities;
+
 @import url("https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&display=swap");
 
 @import "tailwindcss";
@@ -345,4 +348,46 @@ body {
     .btn:where(:not(:disabled):not([aria-disabled="true"])):hover {
         translate: 0 -0.25rem;
     }
+}
+
+/* Dark colors for dashboard elements that only name a light one. An explicit `dark:` class takes precedence. */
+.dark :is(.app-surface, .ant-modal, .ant-drawer) {
+    & :is(.text-slate-900, .text-slate-800, .text-gray-900, .text-gray-800):not([class*="dark:text-"]) { color: #F4F4F5; }
+    & :is(.text-slate-700, .text-slate-600, .text-gray-700, .text-gray-600):not([class*="dark:text-"]) { color: #D4D4D8; }
+    & :is(.text-slate-500, .text-slate-400, .text-gray-500, .text-gray-400):not([class*="dark:text-"]) { color: #A1A1AA; }
+    & .bg-white:not([class*="dark:bg-"]) { background-color: #1A1D21; }
+    & :is(.bg-slate-50, .bg-slate-50\/50, .bg-slate-100, .bg-gray-50, .bg-gray-100):not([class*="dark:bg-"]) { background-color: #27272A; }
+    & :is(.border-slate-50, .border-slate-100, .border-slate-200, .border-slate-200\/80, .border-slate-300, .border-gray-100, .border-gray-200):not([class*="dark:border-"]) { border-color: #3F3F46; }
+    & :is(.bg-blue-50, .bg-blue-50\/50, .bg-blue-50\/60, .bg-blue-50\/90, .bg-blue-100):not([class*="dark:bg-"]) { background-color: rgb(96 165 250 / 0.15); }
+    & :is(.text-blue-600, .text-blue-700, .text-blue-800, .text-blue-900):not([class*="dark:text-"]) { color: #93C5FD; }
+    & :is(.border-blue-100, .border-blue-200, .border-blue-300):not([class*="dark:border-"]) { border-color: rgb(96 165 250 / 0.35); }
+    & :is(.bg-sky-50, .bg-sky-50\/50, .bg-sky-50\/60, .bg-sky-50\/90, .bg-sky-100):not([class*="dark:bg-"]) { background-color: rgb(56 189 248 / 0.15); }
+    & :is(.text-sky-600, .text-sky-700, .text-sky-800, .text-sky-900):not([class*="dark:text-"]) { color: #7DD3FC; }
+    & :is(.border-sky-100, .border-sky-200, .border-sky-300):not([class*="dark:border-"]) { border-color: rgb(56 189 248 / 0.35); }
+    & :is(.bg-emerald-50, .bg-emerald-50\/50, .bg-emerald-50\/60, .bg-emerald-50\/90, .bg-emerald-100):not([class*="dark:bg-"]) { background-color: rgb(16 185 129 / 0.15); }
+    & :is(.text-emerald-600, .text-emerald-700, .text-emerald-800, .text-emerald-900):not([class*="dark:text-"]) { color: #6EE7B7; }
+    & :is(.border-emerald-100, .border-emerald-200, .border-emerald-300):not([class*="dark:border-"]) { border-color: rgb(16 185 129 / 0.35); }
+    & :is(.bg-rose-50, .bg-rose-50\/50, .bg-rose-50\/60, .bg-rose-50\/90, .bg-rose-100):not([class*="dark:bg-"]) { background-color: rgb(244 63 94 / 0.15); }
+    & :is(.text-rose-600, .text-rose-700, .text-rose-800, .text-rose-900):not([class*="dark:text-"]) { color: #FDA4AF; }
+    & :is(.border-rose-100, .border-rose-200, .border-rose-300):not([class*="dark:border-"]) { border-color: rgb(244 63 94 / 0.35); }
+    & :is(.bg-red-50, .bg-red-50\/50, .bg-red-50\/60, .bg-red-50\/90, .bg-red-100):not([class*="dark:bg-"]) { background-color: rgb(239 68 68 / 0.15); }
+    & :is(.text-red-600, .text-red-700, .text-red-800, .text-red-900):not([class*="dark:text-"]) { color: #FCA5A5; }
+    & :is(.border-red-100, .border-red-200, .border-red-300):not([class*="dark:border-"]) { border-color: rgb(239 68 68 / 0.35); }
+    & :is(.bg-pink-50, .bg-pink-50\/50, .bg-pink-50\/60, .bg-pink-50\/90, .bg-pink-100):not([class*="dark:bg-"]) { background-color: rgb(236 72 153 / 0.15); }
+    & :is(.text-pink-600, .text-pink-700, .text-pink-800, .text-pink-900):not([class*="dark:text-"]) { color: #F9A8D4; }
+    & :is(.border-pink-100, .border-pink-200, .border-pink-300):not([class*="dark:border-"]) { border-color: rgb(236 72 153 / 0.35); }
+    & :is(.bg-amber-50, .bg-amber-50\/50, .bg-amber-50\/60, .bg-amber-50\/90, .bg-amber-100):not([class*="dark:bg-"]) { background-color: rgb(217 119 6 / 0.15); }
+    & :is(.text-amber-600, .text-amber-700, .text-amber-800, .text-amber-900):not([class*="dark:text-"]) { color: #FBBF24; }
+    & :is(.border-amber-100, .border-amber-200, .border-amber-300):not([class*="dark:border-"]) { border-color: rgb(217 119 6 / 0.35); }
+    & :is(.bg-purple-50, .bg-purple-50\/50, .bg-purple-50\/60, .bg-purple-50\/90, .bg-purple-100):not([class*="dark:bg-"]) { background-color: rgb(124 58 237 / 0.15); }
+    & :is(.text-purple-600, .text-purple-700, .text-purple-800, .text-purple-900):not([class*="dark:text-"]) { color: #C4B5FD; }
+    & :is(.border-purple-100, .border-purple-200, .border-purple-300):not([class*="dark:border-"]) { border-color: rgb(124 58 237 / 0.35); }
+    & :is(.bg-indigo-50, .bg-indigo-50\/50, .bg-indigo-50\/60, .bg-indigo-50\/90, .bg-indigo-100):not([class*="dark:bg-"]) { background-color: rgb(99 102 241 / 0.15); }
+    & :is(.text-indigo-600, .text-indigo-700, .text-indigo-800, .text-indigo-900):not([class*="dark:text-"]) { color: #A5B4FC; }
+    & :is(.border-indigo-100, .border-indigo-200, .border-indigo-300):not([class*="dark:border-"]) { border-color: rgb(99 102 241 / 0.35); }
+}
+
+/* Links take the color of the text around them unless a class says otherwise. */
+@layer components {
+    .app-surface a:not([class*="ant-"]):not(:where(.ant-pagination, .ant-menu, .ant-breadcrumb) a) { color: inherit; }
 }

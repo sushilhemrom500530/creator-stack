@@ -1,4 +1,4 @@
-import { IsEmail, IsNotEmpty, IsString, MinLength } from 'class-validator';
+import { IsBoolean, IsEmail, IsNotEmpty, IsOptional, IsString, MaxLength } from 'class-validator';
 
 export class LoginDto {
   @IsEmail()
@@ -7,6 +7,11 @@ export class LoginDto {
 
   @IsString()
   @IsNotEmpty()
-  @MinLength(6)
+  @MaxLength(200)
   password: string;
+
+  /** False ends the sign-in when the browser closes. */
+  @IsOptional()
+  @IsBoolean()
+  remember?: boolean;
 }

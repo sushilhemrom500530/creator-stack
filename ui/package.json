@@ -3,12 +3,13 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "node init && next dev --webpack",
-    "build": "node init && next build",
-    "start": "node init && next start",
+    "dev": "next dev --webpack",
+    "build": "next build",
+    "start": "next start",
     "lint": "eslint"
   },
   "dependencies": {
+    "@ant-design/cssinjs": "^2.2.1",
     "@types/d3-geo": "^3.1.0",
     "@types/topojson-client": "^3.1.5",
     "antd": "^6.5.1",
@@ -17,7 +18,7 @@
     "dayjs": "^1.11.23",
     "framer-motion": "^12.42.2",
     "lucide-react": "^1.24.0",
-    "next": "16.2.10",
+    "next": "16.5.3",
     "react": "19.2.4",
     "react-apexcharts": "^2.1.1",
     "react-calendar": "^6.0.1",
@@ -32,7 +33,7 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",
-    "eslint-config-next": "16.2.10",
+    "eslint-config-next": "16.5.3",
     "tailwindcss": "^4",
     "typescript": "^5"
   }

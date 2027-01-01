@@ -13,6 +13,23 @@ describe('workspace reporting with MongoDB', () => {
   });
   afterAll(async () => { await f?.close(); });
 
+  it('aggregates a platform category across multiple accounts without leaking other targets or alerts', async () => {
+    const second = new Types.ObjectId(), instagram = new Types.ObjectId();
+    for (const [id, platform] of [[second, 'facebook'], [instagram, 'instagram']] as const) await f.models.SocialAccount.create({ _id: id, workspaceId: f.workspaceId, userId: f.ownerId, platform, platformAccountId: id.toString(), accountName: 'Same name', accessTokenEncrypted: 'test' });
+    await f.models.Post.create({ workspaceId: f.workspaceId, userId: f.ownerId, baseContent: 'Shared', status: 'partially_published', targets: [
+      { accountId: f.accountId, platform: 'facebook', status: 'published', publishedAt: new Date() },
+      { accountId: second, platform: 'facebook', status: 'published', publishedAt: new Date() },
+      { accountId: instagram, platform: 'instagram', status: 'failed' },
+    ] });
+    for (const [id, title] of [[second, 'Page alert'], [instagram, 'Instagram alert']] as const) await f.service.sendNotification({ userId: f.ownerId.toString(), workspaceId: f.workspaceId.toString(), message: 'Alert', title, accountIds: [id.toString()] });
+    const report = await service.report({ workspaceId: f.workspaceId.toString(), platform: 'facebook' }, f.ownerId.toString());
+    expect(report.timeline.reduce((total, day) => total + day.published, 0)).toBe(2);
+    expect(report.recent[0].targets).toHaveLength(2);
+    expect(report.recent[0].status).toBe('published');
+    expect(report.activity.map((a) => a.title)).toEqual(['Page alert']);
+    await expect(service.report({ workspaceId: f.workspaceId.toString(), platform: 'facebook', accountId: instagram.toString() }, f.ownerId.toString())).rejects.toThrow('Connected account not found');
+  });
+
   it('counts target publications and unread messages only for the selected account and period', async () => {
     const secondId = new Types.ObjectId();
     await f.models.SocialAccount.create({ _id: secondId, workspaceId: f.workspaceId, userId: f.ownerId, platform: 'instagram', platformAccountId: '456', accountName: 'Instagram', accessTokenEncrypted: 'test' });

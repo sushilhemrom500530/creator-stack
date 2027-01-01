@@ -10,7 +10,7 @@ import { DatabaseModule } from './database/database.module';
 import { RedisModule } from './redis/redis.module';
 import { CacheModule } from './cache/cache.module';
 import { LoggerModule } from './logger/logger.module';
-import { QueueModule } from './queue/queue.module';
+
 import { CommonModule } from './common/common.module';
 import { GlobalExceptionFilter } from './common/filters/http-exception.filter';
 import { TransformInterceptor } from './common/interceptors/transform.interceptor';
@@ -26,10 +26,15 @@ import { RolesModule } from './modules/roles/roles.module';
 import { PermissionsModule } from './modules/permissions/permissions.module';
 import { UploadsModule } from './modules/uploads/uploads.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
+import { BillingModule } from './modules/billing/billing.module';
+import { SupportModule } from './modules/support/support.module';
+import { AdminModule } from './modules/admin/admin.module';
 import { SettingsModule } from './modules/settings/settings.module';
 import { AuditLogModule } from './modules/audit-log/audit-log.module';
 import { HealthModule } from './modules/health/health.module';
 import { DocsModule } from './modules/docs/docs.module';
+import { NewsletterModule } from './modules/newsletter/newsletter.module';
+import { CommentsModule } from './modules/comments/comments.module';
 import { PostsModule, WhatsAppModule, PublishingModule, SchedulerModule, AiModule, AnalyticsModule, InboxModule } from './modules';
 
 @Module({
@@ -53,7 +58,7 @@ import { PostsModule, WhatsAppModule, PublishingModule, SchedulerModule, AiModul
     RedisModule,
     CacheModule,
     LoggerModule,
-    QueueModule,
+
     CommonModule,
     SocialProvidersModule,
 
@@ -64,6 +69,7 @@ import { PostsModule, WhatsAppModule, PublishingModule, SchedulerModule, AiModul
     WorkspacesModule,
     SocialAccountsModule,
     WhatsAppModule,
+    CommentsModule,
     PostsModule,
     PublishingModule,
     SchedulerModule,
@@ -75,6 +81,10 @@ import { PostsModule, WhatsAppModule, PublishingModule, SchedulerModule, AiModul
     UploadsModule,
     NotificationsModule,
     SettingsModule,
+    BillingModule,
+    SupportModule,
+    NewsletterModule,
+    AdminModule,
     AuditLogModule,
     HealthModule,
     DocsModule,

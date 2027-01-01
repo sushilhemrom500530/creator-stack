@@ -1,4 +1,4 @@
-import { IsOptional, IsString, IsEmail, IsEnum } from 'class-validator';
+import { IsOptional, IsString, IsEmail, IsEnum, IsUrl, ValidateIf } from 'class-validator';
 import { Role } from '../../../common/enums/role.enum';
 import { Status } from '../../../common/enums/status.enum';
 
@@ -19,8 +19,8 @@ export class UpdateUserDto {
   @IsEnum(Status)
   status?: Status;
 
-  @IsOptional()
-  @IsString()
+  @ValidateIf((dto) => !!dto.avatar)
+  @IsUrl({ protocols: ['https'], require_protocol: true })
   avatar?: string;
 
   @IsOptional()

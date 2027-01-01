@@ -12,11 +12,11 @@ describe('workspace post calendar', () => {
   const model = { aggregate: jest.fn(), populate: jest.fn() };
   const workspaces = { findOne: jest.fn() };
   const accounts = { exists: jest.fn() };
-  const service = new PostsService(model as never, workspaces as never, accounts as never, {} as never);
+  const service = new PostsService(model as never, workspaces as never, accounts as never, {} as never, {} as never, {} as never);
 
   beforeEach(() => {
     jest.resetAllMocks();
-    workspaces.findOne.mockResolvedValue({ _id: workspace });
+    workspaces.findOne.mockResolvedValue({ _id: workspace, ownerId: user, members: [] });
     model.aggregate.mockResolvedValue([]);
     accounts.exists.mockResolvedValue({ _id: new Types.ObjectId() });
   });

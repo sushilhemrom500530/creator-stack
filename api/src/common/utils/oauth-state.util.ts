@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import * as crypto from 'crypto';
 
 export interface OAuthStatePayload {
@@ -5,7 +6,6 @@ export interface OAuthStatePayload {
   workspaceId: string;
   platform: string;
   frontendUrl?: string;
-  redirectUri?: string;
   /** `popup`: the flow runs in a popup window and must land on the frontend's /oauth/complete page. */
   display?: 'popup' | 'page';
   nonce: string;
@@ -15,7 +15,9 @@ export interface OAuthStatePayload {
 const STATE_TTL_MS = 15 * 60 * 1000; // 15 minutes validity
 
 function getStateSecret(): string {
-  return process.env.COOKIE_SECRET || process.env.JWT_SECRET || 'creator_stack_oauth_state_fallback_secret_32b';
+  const secret = process.env.COOKIE_SECRET || process.env.JWT_SECRET;
+  if (!secret) throw new Error('COOKIE_SECRET is not configured.');
+  return secret;
 }
 
 /**
@@ -45,12 +47,12 @@ export function generateOAuthState(payload: Omit<OAuthStatePayload, 'nonce' | 't
  */
 export function validateOAuthState(state: string): OAuthStatePayload {
   if (!state || typeof state !== 'string') {
-    throw new Error('OAuth state parameter is missing or invalid.');
+    throw new BadRequestException('OAuth state parameter is missing or invalid.');
   }
 
   const parts = state.split('.');
   if (parts.length !== 2) {
-    throw new Error('Malformed OAuth state format.');
+    throw new BadRequestException('Malformed OAuth state format.');
   }
 
   const [dataB64, signature] = parts;
@@ -59,8 +61,10 @@ export function validateOAuthState(state: string): OAuthStatePayload {
     .update(dataB64)
     .digest('base64url');
 
-  if (signature !== expectedSignature) {
-    throw new Error('OAuth state verification failed: Invalid cryptographic signature.');
+  const given = Buffer.from(signature);
+  const expected = Buffer.from(expectedSignature);
+  if (given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) {
+    throw new BadRequestException('OAuth state verification failed: Invalid cryptographic signature.');
   }
 
   const jsonStr = Buffer.from(dataB64, 'base64url').toString('utf8');
@@ -68,7 +72,7 @@ export function validateOAuthState(state: string): OAuthStatePayload {
 
   // Check TTL (15 minutes)
   if (Date.now() - payload.timestamp > STATE_TTL_MS) {
-    throw new Error('OAuth state has expired. Please initiate the connection again.');
+    throw new BadRequestException('OAuth state has expired. Please initiate the connection again.');
   }
 
   return payload;

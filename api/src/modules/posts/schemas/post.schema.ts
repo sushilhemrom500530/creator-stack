@@ -6,6 +6,8 @@ export type PostDocument = Post & Document;
 
 export enum PostStatus {
   DRAFT = 'draft',
+  /** Written by someone who needs approval; nothing is published until a reviewer decides. */
+  PENDING_APPROVAL = 'pending_approval',
   SCHEDULED = 'scheduled',
   PUBLISHING = 'publishing',
   PUBLISHED = 'published',
@@ -27,6 +29,18 @@ export enum PostTargetStatus {
   AWAITING_SHARE = 'awaiting_share',
   FAILED = 'failed',
   CANCELLED = 'cancelled',
+}
+
+/** The latest review. An edit by someone who needs approval clears it. */
+export interface PostApproval {
+  state: 'pending' | 'approved' | 'rejected';
+  /** Publish as soon as it is approved, instead of at `scheduledAt`. */
+  publishNow?: boolean;
+  requestedBy?: Types.ObjectId;
+  requestedAt?: Date;
+  decidedBy?: Types.ObjectId;
+  decidedAt?: Date;
+  note?: string;
 }
 
 @Schema({ _id: false, timestamps: false })
@@ -61,6 +75,10 @@ export class PostTarget {
   @Prop({ type: Date, default: null })
   publishedAt?: Date | null;
 
+  /** Likes, comments and shares, collected daily for two weeks after publishing. */
+  @Prop({ type: Number, default: null })
+  engagement?: number | null;
+
   @Prop({ default: 0 })
   retryCount: number;
 
@@ -89,6 +107,9 @@ export class Post {
 
   @Prop({ type: String, enum: PostStatus, default: PostStatus.DRAFT, index: true })
   status: PostStatus;
+
+  @Prop({ type: Object, default: null })
+  approval?: PostApproval | null;
 
   @Prop({ type: Date, default: null, index: true })
   scheduledAt?: Date | null;

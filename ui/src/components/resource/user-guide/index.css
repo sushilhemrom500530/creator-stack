@@ -36,18 +36,6 @@
     @apply text-[#a19bb0];
 }
 
-.user-guide-action-btn {
-    @apply font-semibold transition-colors shrink-0 text-sm tracking-wide cursor-pointer;
-}
-
-.user-guide-action-btn.is-light {
-    @apply text-teal-700 hover:text-teal-800;
-}
-
-.user-guide-action-btn.is-dark {
-    @apply text-[#4DE1C1] hover:text-[#7aebe0];
-}
-
 .user-guide-card {
     @apply rounded-2xl p-5 overflow-hidden border transition-all duration-300;
 }

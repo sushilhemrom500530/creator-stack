@@ -3,66 +3,39 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { App, Spin, Select } from "antd";
+import { App, Spin } from "antd";
 import {
     MessageCircle,
     Search,
     RefreshCw,
-    Send,
+    ArrowDown,
     ArrowLeft,
     AlertTriangle,
     Clock,
-    Paperclip,
     CloudDownload,
+    FileText,
+    Inbox as InboxIcon,
+    SquarePen,
 } from "lucide-react";
-import { FaFacebookMessenger } from "react-icons/fa6";
+
 import {
     inboxApi,
+    uploadsApi,
     watchInbox,
     ensureActiveWorkspaceId,
     InboxAccount,
     InboxConversation,
-    InboxMessage,
 } from "@/lib/api";
+import { Select } from "@/components/reuseable/form-controls";
+import { ChannelIcon, channelOf } from "./channels";
+import CommentsView from "./comments";
+import Composer from "./composer";
+import TemplateDialog from "./template-dialog";
+import MessageList, { Avatar } from "./message-list";
+import { UiMessage, attachmentKind, firstName, listTime, replyWindowLeft } from "./inbox-utils";
 
 const LIST_POLL_MS = 15_000;
 const THREAD_POLL_MS = 5_000;
-const MAX_LENGTH = 2000;
-
-type UiMessage = InboxMessage & { pending?: boolean };
-
-function timeLabel(iso?: string | null) {
-    if (!iso) return "";
-    const d = new Date(iso);
-    const now = new Date();
-    if (d.toDateString() === now.toDateString()) return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    const diffDays = (now.getTime() - d.getTime()) / 86_400_000;
-    if (diffDays < 7) return d.toLocaleDateString([], { weekday: "short" });
-    return d.toLocaleDateString([], { month: "short", day: "numeric" });
-}
-
-function replyWindowLeft(lastInboundAt?: string | null): string | null {
-    if (!lastInboundAt) return null;
-    const ms = new Date(lastInboundAt).getTime() + 24 * 3_600_000 - Date.now();
-    if (ms <= 0) return null;
-    const h = Math.floor(ms / 3_600_000);
-    return h >= 1 ? `${h}h left to reply` : `${Math.max(1, Math.floor(ms / 60_000))}m left to reply`;
-}
-
-function Avatar({ name, url, size = 40 }: { name?: string | null; url?: string | null; size?: number }) {
-    if (url) {
-        // eslint-disable-next-line @next/next/no-img-element
-        return <img src={url} alt="" style={{ width: size, height: size }} className="rounded-full object-cover shrink-0" />;
-    }
-    return (
-        <div
-            style={{ width: size, height: size }}
-            className="rounded-full bg-blue-100 text-blue-700 flex items-center justify-center font-bold text-sm shrink-0"
-        >
-            {(name || "?").charAt(0).toUpperCase()}
-        </div>
-    );
-}
 
 function useVisible() {
     const [visible, setVisible] = useState(true);
@@ -87,6 +60,7 @@ function InboxInner() {
     const [totalPages, setTotalPages] = useState(0);
     const [listError, setListError] = useState("");
     const [search, setSearch] = useState("");
+    const [unreadOnly, setUnreadOnly] = useState(false);
     const [debouncedSearch, setDebouncedSearch] = useState("");
     const [conversations, setConversations] = useState<InboxConversation[]>([]);
     const [listLoading, setListLoading] = useState(true);
@@ -99,11 +73,13 @@ function InboxInner() {
     const [threadLoading, setThreadLoading] = useState(false);
     const [loadingOlder, setLoadingOlder] = useState(false);
 
-    const [draft, setDraft] = useState("");
-    const [sending, setSending] = useState(false);
+    /** Messages being sent or that failed, for every conversation: they survive switching chats and polling. */
+    const [outbox, setOutbox] = useState<UiMessage[]>([]);
+    const outboxRef = useRef<UiMessage[]>([]);
+    const sendQueue = useRef<Promise<void>>(Promise.resolve());
+    const nextLocalId = useRef(0);
     const [live, setLive] = useState(false);
     const [awayFromLatest, setAwayFromLatest] = useState(false);
-    const sendLock = useRef(false);
     const threadRequest = useRef(0);
     const loadedThread = useRef<string | null>(null);
     const drafts = useRef<Record<string, string>>({});
@@ -114,6 +90,9 @@ function InboxInner() {
     const currentThread = useRef(activeId);
     const selectedAccount = accounts.find((account) => account._id === accountFilter);
     const personal = selectedAccount?.connectionType === "profile";
+    const showComments = searchParams.get("view") === "comments";
+    /** Open template dialog: for a conversation, or for a new number when `null`. */
+    const [templateFor, setTemplateFor] = useState<InboxConversation | null | undefined>(undefined);
 
     // Follow ?conversation= changes (e.g. clicking a notification while already on this page).
     const urlConversation = searchParams.get("conversation");
@@ -145,6 +124,7 @@ function InboxInner() {
                     workspaceId: wsId,
                     accountId: accountFilter && accountFilter !== "all" ? accountFilter : undefined,
                     search: debouncedSearch || undefined,
+                    unread: unreadOnly ? "true" : undefined,
                     page,
                     limit: 50,
                 });
@@ -154,7 +134,8 @@ function InboxInner() {
                 setAccounts(res.accounts);
                 setTotalPages(res.meta.totalPages);
                 if (accountFilter !== "all" && !res.accounts.some((a) => a._id === accountFilter) && res.accounts.length) {
-                    setAccountFilter(currentThread.current ? "all" : (res.accounts.find((a) => a.connectionType === "page") || res.accounts[0])._id);
+                    const usable = res.accounts.filter((a) => a.connectionType === "page");
+                    setAccountFilter(currentThread.current || usable.length > 1 ? "all" : (usable[0] || res.accounts[0])._id);
                 }
             } catch (error) {
                 if (requestId === listRequest.current) setListError(error instanceof Error ? error.message : "Could not load conversations.");
@@ -162,7 +143,7 @@ function InboxInner() {
                 if (requestId === listRequest.current) setListLoading(false);
             }
         },
-        [workspaceId, accountFilter, debouncedSearch, page],
+        [workspaceId, accountFilter, debouncedSearch, unreadOnly, page],
     );
 
     useEffect(() => {
@@ -188,14 +169,13 @@ function InboxInner() {
                 if (!silent || loadedThread.current !== conversationId) setHasMore(res.hasMore);
                 loadedThread.current = conversationId;
                 setMessages((prev) => {
-                    const pending = prev.filter((m) => m.pending && m.conversationId === conversationId);
-                    if (!silent) return [...res.data, ...pending];
+                    if (!silent) return res.data;
                     // Keep older pages already loaded; merge the newest page in.
-                    const known = new Map(prev.filter((m) => !m.pending).map((m) => [m._id, m]));
+                    const known = new Map(prev.map((m) => [m._id, m]));
                     res.data.forEach((m) => known.set(m._id, m));
-                    const merged = Array.from(known.values()).filter((m) => m.conversationId === conversationId);
-                    merged.sort((a, b) => new Date(a.sentAt).getTime() - new Date(b.sentAt).getTime());
-                    return [...merged, ...pending];
+                    return Array.from(known.values())
+                        .filter((m) => m.conversationId === conversationId)
+                        .sort((a, b) => new Date(a.sentAt).getTime() - new Date(b.sentAt).getTime());
                 });
 
                 if (res.conversation.unreadCount > 0 && document.visibilityState === "visible" && document.hasFocus()) {
@@ -223,7 +203,6 @@ function InboxInner() {
         stickToBottom.current = true;
         setAwayFromLatest(false);
         setMessages([]);
-        setDraft(drafts.current[activeId] || "");
         loadThread(activeId);
     }, [activeId, loadThread]);
 
@@ -237,7 +216,7 @@ function InboxInner() {
     useEffect(() => {
         const el = scrollRef.current;
         if (el && stickToBottom.current) el.scrollTop = el.scrollHeight;
-    }, [messages]);
+    }, [messages, outbox]);
 
     const onThreadScroll = () => {
         const el = scrollRef.current;
@@ -248,8 +227,7 @@ function InboxInner() {
 
     const loadOlder = async () => {
         if (!activeId || messages.length === 0) return;
-        const oldest = messages.find((m) => !m.pending);
-        if (!oldest) return;
+        const oldest = messages[0];
         setLoadingOlder(true);
         const el = scrollRef.current;
         const prevHeight = el?.scrollHeight || 0;
@@ -284,75 +262,68 @@ function InboxInner() {
     // ── Sending ──
     const canReply = activeId === activeConversation?._id && activeConversation?.canReply;
 
-    const send = async () => {
-        const text = draft.trim();
-        if (!activeId || !text || sendLock.current) return;
-        if (!canReply) {
-            message.warning("You can reply once this person messages your Page again (24-hour rule).");
-            return;
-        }
+    const updateOutbox = (change: (prev: UiMessage[]) => UiMessage[]) => {
+        outboxRef.current = change(outboxRef.current);
+        setOutbox(outboxRef.current);
+    };
+    const patchOutbox = (id: string, patch: Partial<UiMessage>) => updateOutbox((prev) => prev.map((m) => (m._id === id ? { ...m, ...patch } : m)));
 
-        sendLock.current = true;
-        const tempId = `pending-${Date.now()}`;
-        const optimistic: UiMessage = {
-            _id: tempId,
-            conversationId: activeId,
-            direction: "outbound",
-            text,
-            attachments: [],
-            status: "sent",
-            sentAt: new Date().toISOString(),
-            pending: true,
-        };
-        stickToBottom.current = true;
-        setMessages((prev) => [...prev, optimistic]);
-        setDraft("");
-        drafts.current[activeId] = "";
-        setSending(true);
+    const discard = (id: string) => {
+        const item = outboxRef.current.find((m) => m._id === id);
+        item?.attachments.forEach((a) => a.url?.startsWith("blob:") && URL.revokeObjectURL(a.url));
+        updateOutbox((prev) => prev.filter((m) => m._id !== id));
+    };
 
+    const deliver = async (id: string) => {
+        const item = outboxRef.current.find((m) => m._id === id);
+        if (!item) return;
+        const conversationId = item.conversationId;
         try {
-            const saved = await inboxApi.sendMessage(activeId, text);
-            if (currentThread.current !== activeId) return;
-            setMessages((prev) => {
-                const withoutTemp = prev.filter((m) => m._id !== tempId);
-                return withoutTemp.some((m) => m._id === saved._id) ? withoutTemp : [...withoutTemp, saved];
-            });
-            setConversations((prev) =>
-                prev.map((c) =>
-                    c._id === activeId
-                        ? { ...c, lastMessageText: text, lastMessageAt: saved.sentAt, lastMessageDirection: "outbound" }
-                        : c,
-                ),
-            );
-        } catch (error: any) {
-            if (currentThread.current !== activeId) {
-                drafts.current[activeId] = text + (drafts.current[activeId] ? "\n" + drafts.current[activeId] : "");
-                message.error(error.message || "Message could not be sent. Your draft was saved.");
-                return;
+            let mediaId = item.mediaId;
+            if (item.file && !mediaId) {
+                const media = await uploadsApi.upload(item.file, workspaceId, { onProgress: (progress) => patchOutbox(id, { progress }) });
+                mediaId = media._id;
+                patchOutbox(id, { mediaId });
             }
-            setMessages((prev) => prev.filter((m) => m._id !== tempId));
-            const restored = text + (drafts.current[activeId] ? "\n" + drafts.current[activeId] : "");
-            drafts.current[activeId] = restored;
-            setDraft(restored);
-            message.error(error.message || "Message could not be sent.");
-            if (/24 hours/i.test(error.message || "")) {
-                setActiveConversation((c) => (c ? { ...c, canReply: false } : c));
+            const saved = await inboxApi.sendMessage(conversationId, mediaId ? { mediaId } : { text: item.text });
+            if (currentThread.current === conversationId) {
+                setMessages((prev) => (prev.some((m) => m._id === saved._id) ? prev : [...prev, saved]));
             }
-        } finally {
-            sendLock.current = false;
-            setSending(false);
+            discard(id);
+            void refreshList.current(true);
+        } catch (error) {
+            const reason = error instanceof Error && error.message ? error.message : "Message could not be sent.";
+            patchOutbox(id, { pending: false, failed: reason });
+            if (currentThread.current !== conversationId) message.error(`A message was not sent: ${reason}`);
+            else if (/24 hours/i.test(reason)) setActiveConversation((c) => (c ? { ...c, canReply: false } : c));
         }
     };
 
-    const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-        if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-            e.preventDefault();
-            send();
-        }
+    /** One at a time, so messages always arrive in the order they were written. */
+    const enqueue = (id: string) => { sendQueue.current = sendQueue.current.then(() => deliver(id)); };
+
+    const send = (text: string, files: File[]) => {
+        if (!activeId || !canReply) return;
+        const base = { conversationId: activeId, direction: "outbound" as const, status: "sent" as const, pending: true };
+        const local = (extra: Pick<UiMessage, "text" | "attachments"> & { file?: File }): UiMessage => ({
+            ...base, ...extra, _id: `local-${++nextLocalId.current}`, sentAt: new Date().toISOString(),
+        });
+        const items = files.map((file) => local({ text: "", file, attachments: [{ type: attachmentKind(file.type), url: URL.createObjectURL(file), name: file.name }] }));
+        if (text) items.push(local({ text, attachments: [] }));
+        stickToBottom.current = true;
+        updateOutbox((prev) => [...prev, ...items]);
+        items.forEach((m) => enqueue(m._id));
     };
 
-    const syncFromFacebook = async () => {
-        const targets = accounts.filter((a) => a.connectionType === "page" && (accountFilter === "all" || a._id === accountFilter));
+    const retry = (id: string) => {
+        patchOutbox(id, { pending: true, failed: undefined, sentAt: new Date().toISOString() });
+        enqueue(id);
+    };
+
+    /** WhatsApp offers no history; the other platforms can hand over older conversations. */
+    const canImport = (a: InboxAccount) => a.connectionType === "page" && channelOf(a.platform).history;
+    const importHistory = async () => {
+        const targets = accounts.filter((a) => canImport(a) && (accountFilter === "all" || a._id === accountFilter));
         if (targets.length === 0) return;
         setSyncing(true);
         try {
@@ -368,7 +339,7 @@ function InboxInner() {
                     if (after) seen.add(after);
                 } while (after);
             }
-            message.success(imported > 0 ? `Imported ${imported} message${imported > 1 ? "s" : ""} from Facebook` : "Inbox is up to date");
+            message.success(imported > 0 ? `Imported ${imported} message${imported > 1 ? "s" : ""}` : "Inbox is up to date");
             await refreshList.current(true);
             if (currentThread.current) await loadThread(currentThread.current, true);
         } catch (error: any) {
@@ -419,25 +390,25 @@ function InboxInner() {
         };
     }, [workspaceId, visible, loadThread]);
 
-    const pageId = selectedAccount?.connectionType === "page" && selectedAccount.status === "active" ? selectedAccount._id : "";
+    const syncIds = accounts.filter((a) => canImport(a) && a.status === "active" && (accountFilter === "all" || a._id === accountFilter)).map((a) => a._id).join(",");
     const [syncError, setSyncError] = useState("");
     useEffect(() => {
         setSyncError("");
-        if (!pageId || !visible) return;
+        if (!syncIds || !visible) return;
         let cancelled = false;
         let busy = false;
         const refreshPage = async () => {
             if (busy) return;
             busy = true;
             try {
-                await inboxApi.syncAccount(pageId);
+                for (const id of syncIds.split(",")) await inboxApi.syncAccount(id);
                 if (!cancelled) {
                     setSyncError("");
                     await refreshList.current(true);
                     if (currentThread.current) await loadThread(currentThread.current, true);
                 }
             } catch (error) {
-                if (!cancelled) setSyncError(error instanceof Error ? error.message : "Could not sync Facebook messages.");
+                if (!cancelled) setSyncError(error instanceof Error ? error.message : "Could not check for new messages.");
             } finally {
                 busy = false;
             }
@@ -445,21 +416,29 @@ function InboxInner() {
         void refreshPage();
         const timer = setInterval(refreshPage, 60_000);
         return () => { cancelled = true; clearInterval(timer); };
-    }, [pageId, visible, loadThread]);
+    }, [syncIds, visible, loadThread]);
 
     const accountIssues = useMemo(() => accounts.filter((a) => a.connectionType === "page" && (!selectedAccount || selectedAccount._id === a._id) && (!a.messagingEnabled || a.messagingIssue)), [accounts, selectedAccount]);
     const totalUnread = conversations.reduce((sum, c) => sum + (c.unreadCount || 0), 0);
     const windowLeft = replyWindowLeft(activeConversation?.lastInboundAt);
+    const thread = [...messages, ...outbox.filter((m) => m.conversationId === activeId)];
+    const pageName = accounts.find((a) => a._id === activeConversation?.socialAccountId)?.accountName;
+    // The list already knows the channel while the conversation itself is still loading.
+    const platform = activeConversation?.platform || conversations.find((c) => c._id === activeId)?.platform;
+    const channel = channelOf(platform);
+    const customer = activeConversation?.participantName || channel.person;
+    const whatsappAccounts = accounts.filter((a) => a.platform === "whatsapp" && a.status === "active");
+    const hasUsable = accounts.some((a) => a.connectionType === "page");
 
     // ── Render ──
-    if (!listLoading && !listError && accounts.length === 0) {
+    if (!showComments && !listLoading && !listError && accounts.length === 0) {
         return (
             <div className="card p-10 text-center space-y-3 max-w-xl mx-auto mt-6">
-                <FaFacebookMessenger className="w-10 h-10 mx-auto text-blue-600" />
-                <h1 className="text-lg font-bold text-slate-800">Connect a Facebook Page to use the Inbox</h1>
-                <p className="text-sm text-slate-500">Messages people send to your Page on Messenger will appear here, and you can reply without leaving the dashboard.</p>
+                <InboxIcon className="w-10 h-10 mx-auto text-primary" />
+                <h1 className="text-lg font-bold text-slate-800 dark:text-zinc-100">Connect an account to use the Inbox</h1>
+                <p className="text-sm text-slate-500 dark:text-zinc-400">Messages people send to your Facebook Page, Instagram or WhatsApp number will appear here, and you can reply without leaving the dashboard.</p>
                 <Link href="/user/connected-accounts" className="btn inline-flex px-5 py-2.5 rounded-xl bg-primary text-white text-sm font-semibold">
-                    Connect Facebook Page
+                    Connect an account
                 </Link>
             </div>
         );
@@ -467,60 +446,81 @@ function InboxInner() {
 
     return (
         <div className="space-y-4">
-            <div className="card p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div className={`card p-5 ${(showComments ? searchParams.get("post") : activeId) ? "hidden md:flex" : "flex"} flex-col sm:flex-row sm:items-center sm:justify-between gap-3`}>
                 <div>
-                    <h1 className="text-xl font-bold text-slate-800 flex items-center gap-2">
-                        <FaFacebookMessenger className="w-6 h-6 text-blue-600" /> Messenger inbox
+                    <h1 className="text-xl font-bold text-slate-800 dark:text-zinc-100 flex items-center gap-2">
+                        <InboxIcon className="w-6 h-6 text-primary" /> Inbox
                         {totalUnread > 0 && (
                             <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-primary text-white">{totalUnread} unread</span>
                         )}
                     </h1>
-                    <p className="text-slate-500 text-sm mt-0.5">Facebook Messenger conversations with your Pages</p>
-                    <p role="status" className="text-xs text-slate-500 mt-1 flex items-center gap-1.5"><span className={`h-2 w-2 rounded-full ${live ? "bg-emerald-500" : "bg-amber-400"}`} />{live ? "Live updates connected" : "Connecting live updates; auto-refresh active"}</p>
+                    <div role="group" aria-label="Inbox view" className="mt-2.5 inline-flex rounded-xl bg-slate-100 p-1 dark:bg-zinc-800">
+                        {[{ label: "Messages", on: !showComments, href: "/user/inbox" }, { label: "Comments", on: showComments, href: "/user/inbox?view=comments" }].map((view) => (
+                            <button key={view.label} type="button" aria-pressed={view.on} onClick={() => { if (view.on) return; currentThread.current = null; setActiveId(null); router.replace(view.href, { scroll: false }); }} className={`cursor-pointer rounded-lg px-4 py-1.5 text-sm font-semibold ${view.on ? "bg-white text-slate-900 shadow-sm dark:bg-zinc-950 dark:text-zinc-100" : "text-slate-600 dark:text-zinc-300"}`}>{view.label}</button>
+                        ))}
+                    </div>
+                    <p hidden={showComments} role="status" className="text-xs text-slate-500 dark:text-zinc-400 mt-1 flex items-center gap-1.5"><span className={`h-2 w-2 rounded-full ${live ? "bg-emerald-500" : "bg-amber-400"}`} />{live ? "Live updates connected" : "Connecting live updates; auto-refresh active"}</p>
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
+                {!showComments && <div className="flex flex-wrap items-center gap-2">
+                    {whatsappAccounts.length > 0 && (
+                        <button type="button" onClick={() => setTemplateFor(null)} className="btn flex items-center gap-1.5 rounded-xl bg-primary px-3 py-2 text-xs font-semibold text-white">
+                            <SquarePen className="h-4 w-4" />New WhatsApp message
+                        </button>
+                    )}
                     {accounts.length > 0 && (
                         <Select
-                            aria-label="Facebook inbox account"
-                            value={accountFilter || undefined}
-                            placeholder="Choose a Facebook account"
-                            onChange={(id) => {
+                            aria-label="Inbox account"
+                            value={accountFilter}
+                            onChange={(event) => {
                                 listRequest.current++;
                                 selectConversation(null);
-                                setAccountFilter(id);
+                                setAccountFilter(event.target.value);
                                 setSearch("");
                                 setDebouncedSearch("");
                                 setConversations([]);
                                 setPage(1);
                             }}
-                            options={[
-                                ...(accounts.filter((a) => a.connectionType === "page").length > 1 || accountFilter === "all" ? [{ value: "all", label: "All Pages" }] : []),
-                                ...accounts.map((a) => ({ value: a._id, label: `${a.accountName} · ${a.connectionType === "profile" ? "Personal profile" : "Page"}` })),
-                            ]}
-                            className="min-w-44 max-w-full"
-                        />
+                        >
+                            {!accountFilter && <option value="">Choose an account</option>}
+                            {(accounts.filter((a) => a.connectionType === "page").length > 1 || accountFilter === "all") && <option value="all">All accounts</option>}
+                            {accounts.map((a) => <option key={a._id} value={a._id}>{a.accountName} · {a.connectionType === "profile" ? "Personal profile" : channelOf(a.platform).label}</option>)}
+                        </Select>
                     )}
-                    {!personal && accounts.some((a) => a.connectionType === "page") && (
+                    {!personal && accounts.some((a) => canImport(a) && (accountFilter === "all" || a._id === accountFilter)) && (
                         <button
-                            onClick={syncFromFacebook}
+                            onClick={importHistory}
                             disabled={syncing}
-                            title="Import available conversation history from Facebook"
-                            className="btn flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold disabled:opacity-60"
+                            title="Import older conversations from Facebook and Instagram"
+                            className="btn flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-200 text-xs font-semibold disabled:opacity-60"
                         >
                             {syncing ? <RefreshCw className="w-4 h-4 animate-spin" /> : <CloudDownload className="w-4 h-4" />}
-                            Sync from Facebook
+                            Import older messages
                         </button>
                     )}
-                </div>
+                </div>}
             </div>
 
-            {(listError || syncError) && (
-                <div role="alert" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">
+            {templateFor !== undefined && (
+                <TemplateDialog
+                    accounts={templateFor ? whatsappAccounts.filter((a) => a._id === templateFor.socialAccountId) : whatsappAccounts}
+                    conversation={templateFor && { _id: templateFor._id, name: templateFor.participantName || "this person" }}
+                    onClose={() => setTemplateFor(undefined)}
+                    onSent={(id) => {
+                        setTemplateFor(undefined);
+                        message.success("The message was sent.");
+                        void refreshList.current(true);
+                        if (id === activeId) void loadThread(id, true);
+                        else selectConversation(id);
+                    }}
+                />
+            )}
+            {!showComments && (listError || syncError) && (
+                <div role="alert" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-500/10 dark:text-amber-200">
                     {listError || syncError} {listError && <button onClick={() => loadConversations()} className="underline">Try again</button>}
                 </div>
             )}
-            {accountIssues.length > 0 && (
-                <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-800 flex items-start gap-2">
+            {!showComments && accountIssues.length > 0 && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200 flex items-start gap-2">
                     <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                     <div>
                         <b>Real-time messages are not active for: {accountIssues.map((a) => a.accountName).join(", ")}.</b>{" "}
@@ -530,40 +530,45 @@ function InboxInner() {
                 </div>
             )}
 
-            {personal ? (
+            {showComments ? <CommentsView workspaceId={workspaceId} /> : personal ? (
                 <div className="card flex flex-col items-center text-center gap-3 px-5 py-12">
                     <Avatar name={selectedAccount.accountName} url={selectedAccount.profilePictureUrl} size={56} />
                     <h2 className="font-semibold">{selectedAccount.accountName}</h2>
-                    <p className="text-sm text-slate-600 max-w-md">Read personal chats in Messenger. To receive and reply here, connect a Facebook Page you manage and grant messaging access.</p>
+                    <p className="text-sm text-slate-600 dark:text-zinc-300 max-w-md">Read personal chats in Messenger. To receive and reply here, connect a Facebook Page you manage and grant messaging access.</p>
                     <a href="https://www.facebook.com/messages/" target="_blank" rel="noopener noreferrer" className="rounded-full bg-blue-600 px-5 py-2 text-sm font-semibold text-white">Open Messenger</a>
                     <Link href="/user/connected-accounts" className="text-sm text-blue-700 underline">Manage Facebook Pages</Link>
                 </div>
             ) : (
-            <div className="card overflow-hidden grid grid-cols-1 md:grid-cols-[minmax(260px,32%)_minmax(0,1fr)] h-[calc(100dvh-250px)] min-h-[460px]">
+            <div className={`card overflow-hidden grid grid-cols-1 md:grid-cols-[minmax(260px,32%)_minmax(0,1fr)] min-h-[420px] md:h-[calc(100dvh-250px)] ${activeId ? "h-[calc(100dvh-98px)]" : "h-[calc(100dvh-250px)]"}`}>
                 {/* Conversation list */}
-                <div className={`border-r border-slate-100 flex flex-col min-h-0 ${activeId ? "hidden md:flex" : "flex"}`}>
-                    <div className="p-3 border-b border-slate-100">
-                        <h2 className="mb-3 px-1 text-xl font-bold text-slate-900">Chats</h2>
+                <div className={`border-r border-slate-100 dark:border-zinc-800 flex flex-col min-h-0 ${activeId ? "hidden md:flex" : "flex"}`}>
+                    <div className="p-3 border-b border-slate-100 dark:border-zinc-800">
+                        <h2 className="mb-3 px-1 text-xl font-bold text-slate-900 dark:text-zinc-100">Chats</h2>
                         <div className="relative">
-                            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                            <Search className="w-4 h-4 text-slate-500 dark:text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
                             <input
                                 value={search}
                                 onChange={(e) => { setSearch(e.target.value); setPage(1); }}
                                 placeholder="Search conversations"
                                 aria-label="Search conversations"
-                                className="w-full pl-9 pr-3 py-2 rounded-lg bg-slate-50 border border-slate-200 text-sm focus:outline-none focus:border-primary"
+                                className="w-full rounded-full bg-slate-100 py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-500 focus:outline-2 focus:outline-blue-500 dark:bg-zinc-800 dark:text-zinc-100 dark:placeholder:text-zinc-400"
                             />
                         </div>
+                        <div role="group" aria-label="Filter chats" className="mt-3 flex gap-1.5">
+                            {[{ label: "All", value: false }, { label: "Unread", value: true }].map((f) => (
+                                <button key={f.label} type="button" aria-pressed={unreadOnly === f.value} onClick={() => { setUnreadOnly(f.value); setPage(1); }} className={`cursor-pointer rounded-full px-3 py-1.5 text-sm font-semibold transition-colors ${unreadOnly === f.value ? "bg-blue-50 text-blue-700 dark:bg-blue-500/15 dark:text-blue-300" : "text-slate-600 hover:bg-slate-100 dark:text-zinc-300 dark:hover:bg-zinc-800"}`}>{f.label}</button>
+                            ))}
+                        </div>
                     </div>
-                    <div className="flex-1 overflow-y-auto">
+                    <div className="flex-1 overflow-y-auto p-1.5">
                         {listLoading ? (
                             <div className="p-8 flex justify-center"><Spin /></div>
                         ) : conversations.length === 0 ? (
-                            <div className="p-8 text-center text-slate-400 space-y-2">
+                            <div className="p-8 text-center text-slate-500 dark:text-zinc-400 space-y-2">
                                 <MessageCircle className="w-8 h-8 mx-auto text-slate-300" />
-                                <p className="text-sm font-semibold text-slate-600">{debouncedSearch ? "No matches" : "No conversations yet"}</p>
-                                {!debouncedSearch && (
-                                    <p className="text-xs">When someone messages your Page, it shows up here. Use “Sync from Facebook” to import existing chats.</p>
+                                <p className="text-sm font-semibold text-slate-600 dark:text-zinc-300">{debouncedSearch ? "No matches" : unreadOnly ? "You're all caught up" : "No conversations yet"}</p>
+                                {!debouncedSearch && !unreadOnly && (
+                                    <p className="text-xs">{hasUsable ? "When someone writes to you, it shows up here." : "Connect an account to receive messages."}</p>
                                 )}
                             </div>
                         ) : (
@@ -575,18 +580,18 @@ function InboxInner() {
                                         key={c._id}
                                         onClick={() => selectConversation(c._id)}
                                         aria-pressed={active}
-                                        className={`w-full text-left px-3 py-3 flex items-start gap-3 rounded-xl transition ${active ? "bg-blue-50" : "hover:bg-slate-50"}`}
+                                        className={`w-full text-left px-2.5 py-2.5 flex cursor-pointer items-center gap-3 rounded-xl transition-colors ${active ? "bg-blue-50 dark:bg-blue-500/15" : "hover:bg-slate-50 dark:hover:bg-zinc-800/60"}`}
                                     >
-                                        <Avatar name={c.participantName} url={c.participantAvatarUrl} />
+                                        <Avatar name={c.participantName} url={c.participantAvatarUrl} size={48} />
                                         <div className="min-w-0 flex-1">
                                             <div className="flex items-center justify-between gap-2">
-                                                <span className={`text-sm truncate ${unread ? "font-bold text-slate-900" : "font-medium text-slate-700"}`}>
-                                                    {c.participantName || "Facebook user"}
+                                                <span className={`text-sm truncate ${unread ? "font-bold text-slate-900 dark:text-zinc-100" : "font-medium text-slate-700 dark:text-zinc-200"}`}>
+                                                    {c.participantName || channelOf(c.platform).person}
                                                 </span>
-                                                <span className="text-[11px] text-slate-400 shrink-0">{timeLabel(c.lastMessageAt)}</span>
+                                                <span className="text-[11px] text-slate-500 dark:text-zinc-400 shrink-0">{listTime(c.lastMessageAt)}</span>
                                             </div>
                                             <div className="flex items-center justify-between gap-2 mt-0.5">
-                                                <span className={`text-xs truncate ${unread ? "text-slate-800 font-medium" : "text-slate-500"}`}>
+                                                <span className={`text-xs truncate ${unread ? "text-slate-800 dark:text-zinc-100 font-medium" : "text-slate-500 dark:text-zinc-400"}`}>
                                                     {c.lastMessageDirection === "outbound" ? "You: " : ""}
                                                     {c.lastMessageText || "…"}
                                                 </span>
@@ -597,7 +602,7 @@ function InboxInner() {
                                                 )}
                                             </div>
                                             {accounts.length > 1 && c.account && (
-                                                <span className="text-[10px] text-slate-400 truncate block mt-0.5">via {c.account.accountName}</span>
+                                                <span className="mt-0.5 flex items-center gap-1 text-[11px] text-slate-500 dark:text-zinc-400"><ChannelIcon platform={c.platform} className="h-3 w-3" /><span className="truncate">{c.account.accountName}</span></span>
                                             )}
                                         </div>
                                     </button>
@@ -617,135 +622,81 @@ function InboxInner() {
                 {/* Thread */}
                 <div className={`flex flex-col min-h-0 ${activeId ? "flex" : "hidden md:flex"}`}>
                     {!activeId ? (
-                        <div className="flex-1 flex flex-col items-center justify-center text-slate-400 gap-2 p-8 text-center">
-                            <FaFacebookMessenger className="w-10 h-10 text-slate-300" />
-                            <p className="text-sm font-semibold text-slate-600">Select a conversation</p>
-                            <p className="text-xs">Messages people send to your Facebook Page appear here.</p>
+                        <div className="flex-1 flex flex-col items-center justify-center text-slate-500 dark:text-zinc-400 gap-2 p-8 text-center">
+                            <MessageCircle className="w-10 h-10 text-slate-300 dark:text-zinc-600" />
+                            <p className="text-sm font-semibold text-slate-600 dark:text-zinc-300">Select a conversation</p>
                         </div>
                     ) : (
                         <>
-                            <div className="px-4 py-3 border-b border-slate-100 flex items-center gap-3">
-                                <button onClick={() => selectConversation(null)} className="btn md:hidden p-1.5 rounded-lg hover:bg-slate-100" aria-label="Back to conversations">
-                                    <ArrowLeft className="w-4 h-4" />
+                            <div className="px-4 py-3 border-b border-slate-100 dark:border-zinc-800 flex items-center gap-3">
+                                <button onClick={() => selectConversation(null)} className="btn md:hidden p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-zinc-800" aria-label="Back to conversations">
+                                    <ArrowLeft className="h-5 w-5 text-slate-700 dark:text-zinc-200" />
                                 </button>
                                 <Avatar name={activeConversation?.participantName} url={activeConversation?.participantAvatarUrl} size={36} />
                                 <div className="min-w-0">
-                                    <p className="text-sm font-bold text-slate-800 truncate">{activeConversation?.participantName || "Facebook user"}</p>
-                                    <p className="text-[11px] text-slate-400 flex items-center gap-1">
-                                        <FaFacebookMessenger className="w-3 h-3" /> Messenger
+                                    <p className="text-sm font-bold text-slate-800 dark:text-zinc-100 truncate">{customer}</p>
+                                    <p className="text-[11px] text-slate-500 dark:text-zinc-400 flex items-center gap-1">
+                                        <ChannelIcon platform={platform} className="h-3 w-3" /> {channel.label}
+                                        {activeConversation?.platform === "whatsapp" && /^\d+$/.test(activeConversation.participantId) && ` · +${activeConversation.participantId}`}
                                         {windowLeft && <span className="flex items-center gap-1 ml-2"><Clock className="w-3 h-3" />{windowLeft}</span>}
                                     </p>
                                 </div>
                             </div>
 
-                            <div ref={scrollRef} onScroll={onThreadScroll} className="flex-1 overflow-y-auto px-4 py-4 space-y-2 bg-white">
-                                {threadLoading ? (
-                                    <div className="flex justify-center py-10"><Spin /></div>
-                                ) : (
-                                    <>
-                                        {hasMore && (
-                                            <div className="flex justify-center pb-2">
-                                                <button
-                                                    onClick={loadOlder}
-                                                    disabled={loadingOlder}
-                                                    className="btn text-xs font-semibold text-primary px-3 py-1 rounded-full bg-white border border-slate-200 hover:bg-slate-50"
-                                                >
-                                                    {loadingOlder ? "Loading…" : "Load older messages"}
-                                                </button>
-                                            </div>
-                                        )}
-                                        {messages.length === 0 && (
-                                            <p className="text-center text-xs text-slate-400 py-10">No messages in this conversation yet.</p>
-                                        )}
-                                        {messages.map((m, index) => {
-                                            const out = m.direction === "outbound";
-                                            return (
-                                                <div key={m._id}>
-                                                    {(index === 0 || new Date(messages[index - 1].sentAt).toDateString() !== new Date(m.sentAt).toDateString()) && <p className="text-center text-[11px] text-slate-400 py-4">{new Date(m.sentAt).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" })}</p>}
-                                                <div className={`flex ${out ? "justify-end" : "justify-start"}`}>
-                                                    <div className={`max-w-[75%] ${out ? "items-end" : "items-start"} flex flex-col`}>
-                                                        <div
-                                                            className={`px-3.5 py-2 rounded-2xl text-sm whitespace-pre-wrap break-words ${out
-                                                                ? "bg-blue-600 text-white rounded-br-md"
-                                                                : "bg-slate-100 text-slate-900 rounded-bl-md"
-                                                                } ${m.pending ? "opacity-60" : ""}`}
-                                                        >
-                                                            {m.text}
-                                                            {m.attachments?.map((a, i) =>
-                                                                a.type === "image" || a.type === "sticker" ? (
-                                                                    // eslint-disable-next-line @next/next/no-img-element
-                                                                    a.url ? <img key={i} src={a.url} alt={a.name || "attachment"} className="mt-1 rounded-lg max-h-60 object-contain" /> : null
-                                                                ) : (
-                                                                    <a
-                                                                        key={i}
-                                                                        href={a.url}
-                                                                        target="_blank"
-                                                                        rel="noopener noreferrer"
-                                                                        className={`mt-1 flex items-center gap-1 underline text-xs ${out ? "text-white" : "text-primary"}`}
-                                                                    >
-                                                                        <Paperclip className="w-3 h-3" /> {a.name || a.type}
-                                                                    </a>
-                                                                )
-                                                            )}
-                                                        </div>
-                                                        <span className="text-[10px] text-slate-400 mt-0.5 px-1">
-                                                            {m.pending ? "Sending…" : new Date(m.sentAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-                                                            {out && !m.pending && <span className="ml-1"> / {m.status === "read" ? "Seen" : m.status === "delivered" ? "Delivered" : m.status === "failed" ? "Failed" : "Sent"}</span>}
-                                                        </span>
-                                                    </div>
+                            <div className="relative flex min-h-0 flex-1 flex-col">
+                                <div ref={scrollRef} onScroll={onThreadScroll} tabIndex={0} role="region" aria-label={`Conversation with ${customer}`} className="flex-1 overflow-y-auto px-4 pb-4 pt-2 outline-none">
+                                    {threadLoading ? (
+                                        <div className="flex justify-center py-10"><Spin /></div>
+                                    ) : (
+                                        <>
+                                            {hasMore ? (
+                                                <div className="flex justify-center py-2">
+                                                    <button onClick={loadOlder} disabled={loadingOlder} className="cursor-pointer rounded-full border border-slate-200 px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800">
+                                                        {loadingOlder ? "Loading…" : "Load older messages"}
+                                                    </button>
                                                 </div>
+                                            ) : activeConversation && (
+                                                <div className="flex flex-col items-center gap-1 pb-2 pt-8 text-center">
+                                                    <Avatar name={activeConversation.participantName} url={activeConversation.participantAvatarUrl} size={72} />
+                                                    <p className="mt-2 font-semibold text-slate-900 dark:text-zinc-100">{customer}</p>
+                                                    <p className="text-sm text-slate-500 dark:text-zinc-400">{thread.length ? `Messaging ${pageName || "you"} on ${channel.label}` : "No messages in this conversation yet."}</p>
                                                 </div>
-                                            );
-                                        })}
-                                    </>
+                                            )}
+                                            <MessageList platform={activeConversation?.platform} messages={thread} participant={{ name: activeConversation?.participantName, url: activeConversation?.participantAvatarUrl }} onRetry={retry} onDiscard={discard} />
+                                        </>
+                                    )}
+                                </div>
+                                {awayFromLatest && (
+                                    <button aria-label="Jump to latest messages" title="Jump to latest messages" className="absolute bottom-3 left-1/2 flex h-10 w-10 -translate-x-1/2 cursor-pointer items-center justify-center rounded-full border border-slate-200 bg-white text-blue-600 shadow-md dark:border-zinc-700 dark:bg-zinc-800 dark:text-blue-400" onClick={() => {
+                                        stickToBottom.current = true;
+                                        setAwayFromLatest(false);
+                                        scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
+                                    }}><ArrowDown className="h-5 w-5" /></button>
                                 )}
                             </div>
-
-                            {awayFromLatest && (
-                                <button className="btn self-center my-2 rounded-full border border-blue-100 bg-blue-50 px-4 py-1.5 text-xs font-semibold text-blue-700" onClick={() => {
-                                    stickToBottom.current = true;
-                                    setAwayFromLatest(false);
-                                    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
-                                }}>Jump to latest messages</button>
-                            )}
-                            <div className="border-t border-slate-100 p-3 bg-white">
+                            <div className="border-t border-slate-100 dark:border-zinc-800">
                                 {!canReply && !threadLoading ? (
-                                    <div className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-xl p-3 flex items-start gap-2">
-                                        <Clock className="w-4 h-4 shrink-0 mt-0.5" />
-                                        <span>
-                                            Facebook only allows Pages to reply within 24 hours of the person&apos;s last message.
-                                            You&apos;ll be able to reply as soon as they message again.
-                                        </span>
+                                    <div className="m-3 flex items-start gap-2 rounded-xl bg-slate-100 p-3 text-sm text-slate-600 dark:bg-zinc-800 dark:text-zinc-300">
+                                        <Clock className="mt-0.5 h-4 w-4 shrink-0" />
+                                        <div>
+                                            <p>{channel.windowClosed} You can write to {firstName(activeConversation?.participantName) || "them"} again as soon as they message you{activeConversation?.platform === "whatsapp" ? ", or send an approved template now" : ""}.</p>
+                                            {activeConversation?.platform === "whatsapp" && whatsappAccounts.some((a) => a._id === activeConversation.socialAccountId) && (
+                                                <button type="button" onClick={() => setTemplateFor(activeConversation)} className="mt-2 flex cursor-pointer items-center gap-1.5 rounded-xl bg-primary px-3 py-1.5 font-semibold text-white"><FileText className="h-4 w-4" />Send a template</button>
+                                            )}
+                                        </div>
                                     </div>
                                 ) : (
-                                    <div className="flex items-end gap-2">
-                                        <textarea
-                                            value={draft}
-                                            onChange={(e) => {
-                                                const value = e.target.value.slice(0, MAX_LENGTH);
-                                                setDraft(value);
-                                                if (activeId) drafts.current[activeId] = value;
-                                                e.target.style.height = "auto";
-                                                e.target.style.height = `${Math.min(e.target.scrollHeight, 128)}px`;
-                                            }}
-                                            onKeyDown={onKeyDown}
-                                            rows={1}
-                                            placeholder="Write a reply…"
-                                            aria-label="Reply message"
-                                            className="flex-1 resize-none max-h-32 px-4 py-2.5 rounded-3xl bg-slate-100 text-sm focus:outline-blue-500"
-                                        />
-                                        <button
-                                            onClick={send}
-                                            disabled={!canReply || !draft.trim() || sending}
-                                            aria-label="Send"
-                                            className="btn p-3 rounded-full bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50"
-                                        >
-                                            {sending ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-                                        </button>
-                                    </div>
-                                )}
-                                {draft.length > MAX_LENGTH - 200 && (
-                                    <p className="text-[11px] text-slate-400 text-right mt-1">{draft.length}/{MAX_LENGTH}</p>
+                                    <Composer
+                                        key={activeId}
+                                        platform={platform}
+                                        loadDraft={() => drafts.current[activeId] || ""}
+                                        participantName={activeConversation?.participantName}
+                                        pageName={pageName}
+                                        disabled={!canReply}
+                                        onDraft={(text) => { drafts.current[activeId] = text; }}
+                                        onSend={send}
+                                        onTyping={(typing) => { void inboxApi.setTyping(activeId, typing).catch(() => {}); }}
+                                    />
                                 )}
                             </div>
                         </>

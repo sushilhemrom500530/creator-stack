@@ -10,15 +10,20 @@ import { Dropdown } from 'antd';
 import Logo from "@/components/reuseable/logo";
 import { LayoutDashboard, Settings, ChevronUp } from "lucide-react";
 import Image from "next/image";
+import { usePathname, useRouter } from "next/navigation";
 import { useAuth } from "@/hooks";
+import { useCurrentUser } from "@/providers/auth/current-user";
+import type { INavItemProps } from "@/types";
+import WorkspaceSwitcher from "./workspace-switcher";
 
-export default function Sidebar({ navOpened, setNavOpened, user }: any) {
+export default function Sidebar({ navOpened, setNavOpened }: Pick<INavItemProps, "setNavOpened"> & { navOpened: boolean }) {
     const [openSubmenu, setOpenSubmenu] = useState<string | null>(null);
     const { logout } = useAuth();
 
-    const menuLinks = user?.role === "user"
-        ? userMenuData?.linkData
-        : user?.role === "admin" ? adminMenuData?.linkData : [];
+    const { user, isAdmin } = useCurrentUser();
+    const adminArea = usePathname().startsWith("/admin");
+    const homePath = adminArea ? "/admin/dashboard" : "/user/dashboard";
+    const menuLinks = (adminArea ? adminMenuData : userMenuData).linkData;
 
     const closeAllSubmenus = (): void => {
         setOpenSubmenu(null);
@@ -28,20 +33,28 @@ export default function Sidebar({ navOpened, setNavOpened, user }: any) {
         setOpenSubmenu((prev) => (prev === label ? null : label));
     };
 
+    const router = useRouter();
+    // The menu item has the keyboard focus, not the link inside it, so Enter must follow the link here.
+    const followOnEnter = (href: string): NonNullable<MenuProps['onClick']> => ({ domEvent }) => { if (domEvent.type === "keydown") router.push(href); };
+    const dashboardHref = isAdmin && !adminArea ? "/admin/dashboard" : "/user/dashboard";
+    const settingsHref = adminArea ? "/admin/settings" : "/user/settings";
+
     const profileMenuItems: MenuProps['items'] = [
         {
             key: '1',
+            onClick: followOnEnter(dashboardHref),
             label: (
-                <Link href={user?.role === "admin" ? "/admin/dashboard" : "/user/dashboard"} className="flex items-center gap-3 px-1 py-1 text-sm font-medium text-[#43464A] hover:text-primary transition-colors">
+                <Link href={dashboardHref} className="flex items-center gap-3 px-1 py-1 text-sm font-medium text-[#43464A] hover:text-primary transition-colors">
                     <LayoutDashboard className="w-4 h-4" />
-                    Dashboard
+                    {isAdmin && !adminArea ? "Admin panel" : "My dashboard"}
                 </Link>
             ),
         },
         {
             key: '2',
+            onClick: followOnEnter(settingsHref),
             label: (
-                <Link href={user?.role === "admin" ? "/admin/dashboard" : "/user/dashboard"} className="flex items-center gap-3 px-1 py-1 text-sm font-medium text-[#43464A] hover:text-primary transition-colors">
+                <Link href={settingsHref} className="flex items-center gap-3 px-1 py-1 text-sm font-medium text-[#43464A] hover:text-primary transition-colors">
                     <Settings className="w-4 h-4" />
                     Settings
                 </Link>
@@ -52,9 +65,9 @@ export default function Sidebar({ navOpened, setNavOpened, user }: any) {
         },
         {
             key: '3',
+            onClick: () => void logout(),
             label: (
                 <div
-                    onClick={() => logout()}
                     className="flex items-center gap-3 px-1 py-1 text-sm font-medium text-red-600 hover:text-red-700 transition-colors w-full text-left cursor-pointer"
                 >
                     <Image src={logoutIcon} alt="logout" width={16} height={16} />
@@ -83,10 +96,11 @@ export default function Sidebar({ navOpened, setNavOpened, user }: any) {
             >
                 <div className={`flex flex-col h-full`}>
                     <div className="h-[66px] flex items-center justify-center border-b border-b-[#E5E7EB] dark:border-b-zinc-800/80">
-                        <Link href={user?.role === "admin" ? "/admin/dashboard" : "/user/dashboard"} className="flex items-center justify-center gap-2 group w-full h-full">
+                        <Link href={homePath} className="flex items-center justify-center gap-2 group w-full h-full">
                             <Logo className="h-[66px] scale-150 w-52 mx-auto lg:w-full" />
                         </Link>
                     </div>
+                    {!adminArea && <WorkspaceSwitcher />}
                     <div className="flex-1 overflow-y-auto custom-scrollbar">
                         <nav>
                             {menuLinks?.map((section, sIndex) => (

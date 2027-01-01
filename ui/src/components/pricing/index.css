@@ -119,7 +119,7 @@
 
 /* Card Standard (Starter & Enterprise) */
 .pricing-tier-card-standard {
-    @apply rounded-3xl p-10 flex flex-col transition-all duration-500 relative z-0 h-full lg:h-[90%];
+    @apply rounded-3xl p-10 flex flex-col transition-all duration-500 relative z-0 h-full;
 }
 
 .pricing-tier-card-standard.is-starter {

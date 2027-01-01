@@ -4,6 +4,7 @@ export type CalendarView = "month" | "week" | "list";
 
 export const statuses: Record<CalendarEntry["status"], { label: string; color: string }> = {
     draft: { label: "Draft", color: "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200" },
+    pending_approval: { label: "Waiting for approval", color: "bg-orange-100 text-orange-900 dark:bg-orange-950 dark:text-orange-200" },
     scheduled: { label: "Scheduled", color: "bg-teal-100 text-teal-800 dark:bg-teal-950 dark:text-teal-200" },
     publishing: { label: "Publishing", color: "bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-200" },
     published: { label: "Published", color: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200" },
@@ -13,7 +14,7 @@ export const statuses: Record<CalendarEntry["status"], { label: string; color: s
     archived: { label: "Archived", color: "bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-200" },
 };
 
-const platformNames: Record<string, string> = { facebook: "Facebook", instagram: "Instagram", linkedin: "LinkedIn", x: "X", tiktok: "TikTok", pinterest: "Pinterest", threads: "Threads", youtube: "YouTube" };
+const platformNames: Record<string, string> = { facebook: "Facebook", instagram: "Instagram", linkedin: "LinkedIn", x: "X", tiktok: "TikTok", pinterest: "Pinterest", threads: "Threads", youtube: "YouTube", whatsapp: "WhatsApp" };
 export const platformName = (platform: string) => platformNames[platform] || platform;
 
 // Move by local calendar days so a DST transition never shifts a post to another day.

@@ -92,7 +92,12 @@ export interface FacebookUserProfile {
   first_name?: string;
   last_name?: string;
   profile_pic?: string;
+  /** Instagram only. */
+  username?: string;
 }
+
+export type MessengerAttachmentType = 'image' | 'video' | 'audio' | 'file';
+export type MessengerSenderAction = 'typing_on' | 'typing_off' | 'mark_seen';
 
 export interface FacebookConversationMessage {
   id: string;
@@ -114,7 +119,7 @@ export interface FacebookConversationMessage {
 export interface FacebookConversation {
   id: string;
   updated_time: string;
-  participants?: { data: Array<{ id: string; name?: string; email?: string }> };
+  participants?: { data: Array<{ id: string; name?: string; email?: string; username?: string }> };
   messages?: FacebookMessagePage;
 }
 

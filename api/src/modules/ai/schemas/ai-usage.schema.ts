@@ -13,10 +13,10 @@ export class AiUsage {
 
   @Prop({
     type: String,
-    enum: ['caption', 'hashtags', 'hooks', 'thread', 'chat', 'refine'],
+    enum: ['caption', 'hashtags', 'hooks', 'thread', 'chat', 'refine', 'sentiment'],
     required: true,
   })
-  feature: 'caption' | 'hashtags' | 'hooks' | 'thread' | 'chat' | 'refine';
+  feature: 'caption' | 'hashtags' | 'hooks' | 'thread' | 'chat' | 'refine' | 'sentiment';
 
   @Prop({ required: true, trim: true })
   prompt: string;
@@ -33,10 +33,10 @@ export class AiUsage {
   @Prop({ default: 0 })
   totalTokens: number;
 
-  @Prop({ default: 'gemini-1.5-flash' })
+  @Prop({ required: true })
   aiModel: string;
 
-  @Prop({ default: 'gemini' })
+  @Prop({ type: String, required: true })
   provider: 'openai' | 'gemini' | 'mock';
 }
 

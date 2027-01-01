@@ -1,14 +1,16 @@
 "use client";
-import Image from "next/image";
-import logo from "@/assets/dashboard/logo.png";
+import Link from "next/link";
+import { Avatar } from "antd";
+import { useCurrentUser } from "@/providers/auth/current-user";
+import type { INavItemProps } from "@/types";
 import { IoMdMenu } from "react-icons/io";
-import { FiShoppingCart } from "react-icons/fi";
 import { Moon, Sun } from "lucide-react";
 import { useTheme } from "@/providers/mode-theme";
 import NotificationBell from "@/components/common/notifications/bell";
 
-export default function Header({ navOpened, setNavOpened, user }: any) {
+export default function Header({ navOpened, setNavOpened }: Pick<INavItemProps, "setNavOpened"> & { navOpened: boolean }) {
     const { theme, toggleTheme } = useTheme();
+    const { user } = useCurrentUser();
     const isLight = theme === "light";
     return (
         <div className="sticky inset-y-0 left-0 z-10 w-full border-b border-b-[#E5E7EB] dark:border-b-zinc-800/80 h-[66px] bg-[#FFFFFF] dark:bg-[#121316] transition-colors duration-300">
@@ -42,24 +44,10 @@ export default function Header({ navOpened, setNavOpened, user }: any) {
                         >
                             <IoMdMenu className=" w-10 h-10 rounded-full bg-yellow-50 [transition:0.3s] hover:bg-yellow-100 text-center p-1" />
                         </div>
-                        <div className="flex items-center justify-center cursor-pointer relative">
-                            <h3 className="absolute -top-4 -right-3 bg-[#10B981] rounded-full w-5 h-5 flex items-center justify-center text-xs text-white">
-                                2
-                            </h3>
-                            <FiShoppingCart size={22} className="text-slate-800 dark:text-zinc-200" />
-                        </div>
-                        <div className="flex w-10 md:w-14 xl:w-auto flex-1 items-center gap-2 cursor-pointer">
-                            <Image
-                                src={logo}
-                                alt="logo"
-                                width={36}
-                                height={36}
-                                className="w-9 h-9 rounded-full "
-                            />
-                            <h1 className="text-lg text-slate-800 dark:text-zinc-100 font-medium hidden xl:block">
-                                {user?.name || "Tamal"}
-                            </h1>
-                        </div>
+                        <Link href="/user/settings" className="flex flex-1 items-center gap-2" aria-label="Your profile">
+                            <Avatar src={user.avatar || undefined} size={36} className="bg-primary! shrink-0">{user.name.charAt(0).toUpperCase()}</Avatar>
+                            <span className="text-lg text-slate-800 dark:text-zinc-100 font-medium hidden xl:block">{user.name}</span>
+                        </Link>
                     </div>
                 </div>
             </header>

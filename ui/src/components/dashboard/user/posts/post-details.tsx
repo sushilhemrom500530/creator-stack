@@ -6,6 +6,7 @@ import Image from "next/image";
 import { App, Modal, Spin } from "antd";
 import { ArrowLeft, ExternalLink, RefreshCw } from "lucide-react";
 import { postsApi, type FacebookTargetInsights } from "@/lib/api";
+import ReviewPanel from "./review-panel";
 import type { PostRecord } from "./index";
 import { isValidHttpUrl } from "../create-post/post-rules";
 import { platformName, statuses } from "../calender/calendar-utils";
@@ -93,11 +94,12 @@ export default function PostDetails({ id }: { id: string }) {
         {error && <p role="alert" className="card p-5">{error} <button onClick={() => { setError(""); setAttempt(attempt + 1); }} className="underline">Retry</button></p>}
         {!post && !error && <div role="status" className="card p-8 text-center"><Spin /> <span className="sr-only">Loading post</span></div>}
         {post && <>
+            <ReviewPanel post={post} onDecided={() => setAttempt((n) => n + 1)} />
             <article className="card space-y-4 p-5">
                 <div className="flex flex-wrap items-center gap-3">
                     <span className={`rounded-lg px-2 py-1 text-xs font-semibold ${statuses[post.status].color}`}>{statuses[post.status].label}</span>
                     {post.userId?.name && <span className="text-sm font-medium">{post.userId.name}</span>}
-                    {(post.status === "draft" || post.status === "scheduled") && <button className="btn ml-auto rounded-lg border px-3 py-1.5 text-sm" onClick={() => setEdit(post.baseContent)}>Edit content</button>}
+                    {["draft", "scheduled", "pending_approval"].includes(post.status) && <button className="btn ml-auto rounded-lg border px-3 py-1.5 text-sm" onClick={() => setEdit(post.baseContent)}>Edit content</button>}
                 </div>
                 <p className="whitespace-pre-wrap break-words">{post.baseContent}</p>
                 {(post.mediaUrls || []).filter(isValidHttpUrl).map((url, i) => videoUrl.test(url)

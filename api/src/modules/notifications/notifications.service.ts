@@ -4,6 +4,7 @@ import { Model, Types } from 'mongoose';
 import { Notification, NotificationDocument } from './schemas/notification.schema';
 import { CreateNotificationDto } from './dto';
 import { MailService } from '../mail/mail.service';
+import { escapeHtml } from '../../common/utils/html.util';
 import { User, UserDocument } from '../users/schemas/user.schema';
 
 @Injectable()
@@ -143,17 +144,18 @@ export class NotificationsService {
     const user = await this.userModel.findById(userId).select('email name');
     if (!user || !user.email) return;
 
+    const dashboard = process.env.FRONTEND_URL || 'http://localhost:3000';
     await this.mailService.sendEmail({
       to: user.email,
       subject: `[CreatorStack Alert] ${title}`,
-      text: `${title}\n\n${message}\n\nLog in to your dashboard to review: https://creatorstack.app`,
+      text: `${title}\n\n${message}\n\nLog in to your dashboard to review: ${dashboard}`,
       html: `
         <div style="font-family: Arial, sans-serif; padding: 20px; color: #1e293b; max-width: 600px; margin: 0 auto; border: 1px solid #e2e8f0; rounded: 12px;">
           <h2 style="color: #7c3aed; margin-top: 0;">CreatorStack Alert</h2>
-          <h3 style="color: #0f172a;">${title}</h3>
-          <p style="font-size: 14px; line-height: 1.6; color: #475569;">${message}</p>
+          <h3 style="color: #0f172a;">${escapeHtml(title)}</h3>
+          <p style="font-size: 14px; line-height: 1.6; color: #475569;">${escapeHtml(message)}</p>
           <div style="margin-top: 24px;">
-            <a href="https://creatorstack.app" style="background-color: #7c3aed; color: #ffffff; padding: 10px 20px; text-decoration: none; border-radius: 8px; font-weight: bold; display: inline-block;">Open Dashboard</a>
+            <a href="${escapeHtml(dashboard)}" style="background-color: #7c3aed; color: #ffffff; padding: 10px 20px; text-decoration: none; border-radius: 8px; font-weight: bold; display: inline-block;">Open Dashboard</a>
           </div>
           <p style="font-size: 11px; color: #94a3b8; margin-top: 30px;">You are receiving this automated alert because email notifications are enabled on your account.</p>
         </div>

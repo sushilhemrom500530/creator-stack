@@ -7,7 +7,7 @@ describe('Facebook connection notifications', () => {
     const account = { _id: new Types.ObjectId(), userId: new Types.ObjectId(), workspaceId: new Types.ObjectId(), platform: SocialPlatform.FACEBOOK, accountName: 'My Page', accessTokenEncrypted: 'encrypted', notifyErrors: true };
     const model = { findOneAndUpdate: jest.fn().mockResolvedValue(account) };
     const notifications = { sendNotification: jest.fn().mockResolvedValue({}) };
-    const service = new SocialAccountsService(model as any, {} as any, {} as any, notifications as any);
+    const service = new SocialAccountsService(model as any, {} as any, {} as any, notifications as any, {} as any, {} as any, {} as any);
     await service.markNeedsReauth(account._id.toString(), 'Permission revoked');
     await service.markNeedsReauth(account._id.toString(), 'Token rejected');
     expect(model.findOneAndUpdate).toHaveBeenCalledWith(expect.objectContaining({ isDeleted: false }), { $set: { status: SocialAccountStatus.NEEDS_REAUTH, lastError: 'Permission revoked' } }, { new: true });

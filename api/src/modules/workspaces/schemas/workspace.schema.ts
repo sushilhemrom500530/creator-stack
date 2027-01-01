@@ -7,6 +7,8 @@ export enum WorkspaceRole {
   OWNER = 'owner',
   ADMIN = 'admin',
   EDITOR = 'editor',
+  /** Reviews posts: can approve or reject, but not write them. */
+  APPROVER = 'approver',
   VIEWER = 'viewer',
 }
 

@@ -1,5 +1,14 @@
 import { registerAs } from '@nestjs/config';
 
+const callback = (platform: string, configured?: string) =>
+  configured || `http://localhost:${process.env.PORT || 5000}/api/v1/social-accounts/oauth/${platform}/callback`;
+
+/**
+ * Comments and Instagram messages need permissions that must first be added to the Meta app.
+ * Meta refuses the whole login when an app asks for one it does not have, so they are opt-in.
+ */
+const inboxPermissions = (...scopes: string[]) => (process.env.META_INBOX_PERMISSIONS === 'true' ? scopes : []);
+
 export const socialConfig = registerAs('social', () => ({
   encryptionKey: process.env.ENCRYPTION_KEY || process.env.TOKEN_ENCRYPTION_KEY || process.env.JWT_SECRET,
 
@@ -13,6 +22,7 @@ export const socialConfig = registerAs('social', () => ({
     threadsAppSecret: process.env.THREADS_CLIENT_SECRET || process.env.THREAD_APP_SECRET || process.env.META_APP_SECRET,
     threadsCallbackUrl: process.env.THREADS_REDIRECT_URI || 'http://localhost:8080/api/v1/social-accounts/oauth/threads/callback',
     graphVersion: process.env.META_GRAPH_VERSION || 'v21.0',
+    inboxPermissions: process.env.META_INBOX_PERMISSIONS === 'true',
     // Optional Facebook Login for Business configuration id (its permissions are defined in the Meta app).
     facebookConfigId: process.env.META_FACEBOOK_CONFIG_ID,
     graphApiUrl: `https://graph.facebook.com/${process.env.META_GRAPH_VERSION || 'v21.0'}`,
@@ -27,6 +37,7 @@ export const socialConfig = registerAs('social', () => ({
           'read_insights',
           'pages_manage_metadata',
           'pages_messaging',
+          ...inboxPermissions('pages_read_user_content', 'pages_manage_engagement'),
         ],
       instagram: [
         'instagram_basic',
@@ -35,6 +46,7 @@ export const socialConfig = registerAs('social', () => ({
         'instagram_manage_comments',
         'pages_show_list',
         'pages_read_engagement',
+        ...inboxPermissions('instagram_manage_messages', 'pages_manage_metadata', 'pages_messaging'),
       ],
       threads: [
         'threads_basic',
@@ -55,21 +67,42 @@ export const socialConfig = registerAs('social', () => ({
   linkedin: {
     clientId: process.env.LINKEDIN_CLIENT_ID,
     clientSecret: process.env.LINKEDIN_CLIENT_SECRET,
-    callbackUrl: process.env.LINKEDIN_CALLBACK_URL || 'http://localhost:5000/api/v1/social-accounts/oauth/linkedin/callback',
-    scopes: ['openid', 'profile', 'email', 'w_member_social', 'w_organization_social', 'r_organization_social'],
+    callbackUrl: callback('linkedin', process.env.LINKEDIN_CALLBACK_URL),
+    // Posting as a company page needs LinkedIn's Community Management approval and is not requested:
+    // LinkedIn rejects the whole login when an app asks for a permission it does not have.
+    scopes: ['openid', 'profile', 'w_member_social'],
   },
 
   twitter: {
     clientId: process.env.TWITTER_CLIENT_ID,
     clientSecret: process.env.TWITTER_CLIENT_SECRET,
-    callbackUrl: process.env.TWITTER_CALLBACK_URL || 'http://localhost:5000/api/v1/social-accounts/oauth/x/callback',
-    scopes: ['tweet.read', 'tweet.write', 'users.read', 'offline.access'],
+    callbackUrl: callback('x', process.env.TWITTER_CALLBACK_URL),
+    scopes: ['tweet.read', 'tweet.write', 'users.read', 'media.write', 'offline.access'],
+  },
+
+  youtube: {
+    clientId: process.env.GOOGLE_CLIENT_ID,
+    clientSecret: process.env.GOOGLE_CLIENT_SECRET,
+    callbackUrl: callback('youtube', process.env.YOUTUBE_CALLBACK_URL),
+    scopes: ['https://www.googleapis.com/auth/youtube.upload', 'https://www.googleapis.com/auth/youtube.readonly'],
+  },
+
+  tiktok: {
+    clientId: process.env.TIKTOK_CLIENT_KEY,
+    clientSecret: process.env.TIKTOK_CLIENT_SECRET,
+    callbackUrl: callback('tiktok', process.env.TIKTOK_CALLBACK_URL),
+    scopes: ['user.info.basic', 'video.publish'],
+  },
+
+  pinterest: {
+    clientId: process.env.PINTEREST_APP_ID,
+    clientSecret: process.env.PINTEREST_APP_SECRET,
+    callbackUrl: callback('pinterest', process.env.PINTEREST_CALLBACK_URL),
+    scopes: ['user_accounts:read', 'boards:read', 'boards:write', 'pins:read', 'pins:write'],
   },
 
   whatsapp: {
-    businessAccountId: process.env.WHATSAPP_BUSINESS_ACCOUNT_ID,
-    phoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID,
-    accessToken: process.env.WHATSAPP_ACCESS_TOKEN,
+    // Numbers and their tokens are connected per workspace, never shared through the server settings.
     webhookVerifyToken: process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN,
   },
 

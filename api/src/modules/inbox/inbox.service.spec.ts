@@ -1,5 +1,6 @@
 import { Types } from 'mongoose';
-import { InboxService, MESSENGER_REPLY_WINDOW_MS, previewText } from './inbox.service';
+import { InboxService, previewText } from './inbox.service';
+import { REPLY_WINDOW_MS as MESSENGER_REPLY_WINDOW_MS } from './channels';
 import { MessageDirection } from './schemas/conversation.schema';
 import { SocialAccountStatus, SocialPlatform } from '../social-accounts/schemas/social-account.schema';
 import { encryptToken } from '../../common/utils';
@@ -22,6 +23,7 @@ describe('InboxService (Facebook Messenger)', () => {
   let socialAccountsService: any;
   let notificationsService: any;
   let facebookClient: any;
+  let mediaModel: any;
   let service: InboxService;
   let conversation: any;
 
@@ -66,7 +68,7 @@ describe('InboxService (Facebook Messenger)', () => {
       create: jest.fn().mockImplementation(async (doc) => ({ _id: new Types.ObjectId(), ...doc })),
       findOneAndUpdate: jest.fn(),
     };
-    workspaceModel = { exists: jest.fn().mockResolvedValue({ _id: workspaceId }) };
+    workspaceModel = { findOne: jest.fn().mockResolvedValue({ _id: workspaceId, ownerId: new Types.ObjectId(userId), members: [] }) };
     socialAccountModel = { findOne: jest.fn().mockResolvedValue(account) };
     socialAccountsService = { markNeedsReauth: jest.fn() };
     notificationsService = {
@@ -76,7 +78,10 @@ describe('InboxService (Facebook Messenger)', () => {
     facebookClient = {
       getMessengerUserProfile: jest.fn().mockResolvedValue({ id: 'PSID_1', first_name: 'Jane', last_name: 'Doe', profile_pic: 'https://pic' }),
       sendMessengerText: jest.fn().mockResolvedValue({ recipient_id: 'PSID_1', message_id: 'm_out_1' }),
+      sendMessengerAttachment: jest.fn().mockResolvedValue({ recipient_id: 'PSID_1', message_id: 'm_file_1' }),
+      sendMessengerAction: jest.fn().mockResolvedValue(undefined),
     };
+    mediaModel = { findOne: jest.fn() };
     service = new InboxService(
       conversationModel,
       messageModel,
@@ -85,6 +90,8 @@ describe('InboxService (Facebook Messenger)', () => {
       socialAccountsService,
       notificationsService,
       facebookClient,
+      mediaModel,
+      {} as any,
     );
   });
 
@@ -118,7 +125,7 @@ describe('InboxService (Facebook Messenger)', () => {
 
   it('declines personal inbox sync before sending any request to Facebook', async () => {
     socialAccountModel.findOne.mockResolvedValue({ ...account, metadata: { connectionType: 'profile' } });
-    await expect(service.syncFacebookConversations(userId, accountId.toString())).rejects.toThrow(/Only Facebook Pages/);
+    await expect(service.syncFacebookConversations(userId, accountId.toString())).rejects.toThrow(/cannot import older messages/);
   });
 
   it('imports history in batches and returns only the continuation cursor', async () => {
@@ -131,7 +138,7 @@ describe('InboxService (Facebook Messenger)', () => {
     };
     messageModel.bulkWrite = jest.fn().mockResolvedValue({ upsertedCount: 1 });
     const result = await service.syncFacebookConversations(userId, accountId.toString(), { includeHistory: true, after: 'start' });
-    expect(facebookClient.getPageConversations).toHaveBeenCalledWith('PAGE_1', 'PAGE_TOKEN', 5, 20, 'start');
+    expect(facebookClient.getPageConversations).toHaveBeenCalledWith('PAGE_1', 'PAGE_TOKEN', 5, 20, 'start', 'MESSENGER');
     expect(messageModel.bulkWrite).toHaveBeenCalledWith([{
       updateOne: expect.objectContaining({ filter: { platformMessageId: 'm1', socialAccountId: accountId }, upsert: true }),
     }], { ordered: false });
@@ -243,7 +250,7 @@ describe('InboxService (Facebook Messenger)', () => {
     expect(received).toHaveBeenCalledWith({ workspaceId: workspaceId.toString(), conversationId: conversationId.toString() });
     expect(other).not.toHaveBeenCalled();
     a.unsubscribe(); b.unsubscribe();
-    workspaceModel.exists.mockResolvedValue(null);
+    workspaceModel.findOne.mockResolvedValue(null);
     await expect(service.watchWorkspace(userId, workspaceId.toString())).rejects.toThrow('Workspace access denied');
   });
 
@@ -256,7 +263,7 @@ describe('InboxService (Facebook Messenger)', () => {
     it('sends the reply through Messenger and stores it as outbound', async () => {
       conversation.lastInboundAt = new Date(Date.now() - 60_000);
 
-      const message = await service.sendReply(userId, conversationId.toString(), '  Yes, it is!  ');
+      const message = await service.sendReply(userId, conversationId.toString(), { text: '  Yes, it is!  ' });
 
       expect(facebookClient.sendMessengerText).toHaveBeenCalledWith('PAGE_1', 'PAGE_TOKEN', 'PSID_1', 'Yes, it is!');
       expect(message).toMatchObject({ platformMessageId: 'm_out_1', direction: MessageDirection.OUTBOUND, text: 'Yes, it is!' });
@@ -269,20 +276,20 @@ describe('InboxService (Facebook Messenger)', () => {
     it('blocks replies outside the 24-hour Messenger window before calling Facebook', async () => {
       conversation.lastInboundAt = new Date(Date.now() - MESSENGER_REPLY_WINDOW_MS - 1000);
 
-      await expect(service.sendReply(userId, conversationId.toString(), 'Hello?')).rejects.toThrow(/24 hours/);
+      await expect(service.sendReply(userId, conversationId.toString(), { text: 'Hello?' })).rejects.toThrow(/24 hours/);
       expect(facebookClient.sendMessengerText).not.toHaveBeenCalled();
     });
 
     it('rejects users outside the workspace', async () => {
-      workspaceModel.exists.mockResolvedValue(null);
-      await expect(service.sendReply(userId, conversationId.toString(), 'Hi')).rejects.toThrow(/access denied/);
+      workspaceModel.findOne.mockResolvedValue(null);
+      await expect(service.sendReply(userId, conversationId.toString(), { text: 'Hi' })).rejects.toThrow(/access denied/);
     });
 
     it('marks the Page for reconnection when Facebook rejects the token', async () => {
       conversation.lastInboundAt = new Date();
       facebookClient.sendMessengerText.mockRejectedValue(new FacebookGraphError({ code: 190, message: 'expired' }, 'x'));
 
-      await expect(service.sendReply(userId, conversationId.toString(), 'Hi')).rejects.toThrow(/reconnect/);
+      await expect(service.sendReply(userId, conversationId.toString(), { text: 'Hi' })).rejects.toThrow(/reconnect/);
       expect(socialAccountsService.markNeedsReauth).toHaveBeenCalledWith(accountId.toString(), expect.any(String));
     });
 
@@ -291,7 +298,7 @@ describe('InboxService (Facebook Messenger)', () => {
       messageModel.create.mockRejectedValue({ code: 11000 });
       messageModel.findOneAndUpdate.mockResolvedValue({ platformMessageId: 'm_out_1' });
 
-      const message = await service.sendReply(userId, conversationId.toString(), 'Hi');
+      const message = await service.sendReply(userId, conversationId.toString(), { text: 'Hi' });
 
       expect(messageModel.findOneAndUpdate).toHaveBeenCalledWith(
         { conversationId, platformMessageId: 'm_out_1' },
@@ -299,6 +306,72 @@ describe('InboxService (Facebook Messenger)', () => {
         { new: true },
       );
       expect(message).toEqual({ platformMessageId: 'm_out_1' });
+    });
+  });
+
+  describe('files, typing and seen', () => {
+    const mediaId = new Types.ObjectId().toString();
+    const file = (over = {}) => ({ mimeType: 'image/png', size: 1000, secureUrl: 'https://cdn/x.png', originalName: 'menu.png', ...over });
+    beforeEach(() => { conversation.lastInboundAt = new Date(); });
+
+    it('sends a workspace library file and stores it as an attachment', async () => {
+      mediaModel.findOne.mockResolvedValue(file());
+      const message = await service.sendReply(userId, conversationId.toString(), { mediaId });
+
+      expect(mediaModel.findOne).toHaveBeenCalledWith(expect.objectContaining({ workspaceId, isDeleted: false }));
+      expect(facebookClient.sendMessengerAttachment).toHaveBeenCalledWith(
+        'PAGE_1', 'PAGE_TOKEN', 'PSID_1', { type: 'image', url: 'https://cdn/x.png', name: 'menu.png' });
+      expect(facebookClient.sendMessengerText).not.toHaveBeenCalled();
+      expect(message).toMatchObject({ platformMessageId: 'm_file_1', attachments: [{ type: 'image', name: 'menu.png' }] });
+    });
+
+    it.each([
+      ['application/pdf', 'file'], ['audio/mpeg', 'audio'], ['video/mp4', 'video'],
+    ])('sends %s as %s', async (mimeType, type) => {
+      mediaModel.findOne.mockResolvedValue(file({ mimeType }));
+      await service.sendReply(userId, conversationId.toString(), { mediaId });
+      expect(facebookClient.sendMessengerAttachment.mock.calls[0][3].type).toBe(type);
+    });
+
+    it.each([
+      ['a file from another workspace', null, /no longer in your media library/],
+      ['an oversized image', file({ size: 9 * 1024 * 1024 }), /limit is 8 MB/],
+      ['an oversized video', file({ mimeType: 'video/mp4', size: 26 * 1024 * 1024 }), /limit is 25 MB/],
+      ['an unsupported image', file({ mimeType: 'image/webp' }), /JPG, PNG and GIF/],
+    ])('rejects %s before calling Facebook', async (_label, media, error) => {
+      mediaModel.findOne.mockResolvedValue(media);
+      await expect(service.sendReply(userId, conversationId.toString(), { mediaId })).rejects.toThrow(error);
+      expect(facebookClient.sendMessengerAttachment).not.toHaveBeenCalled();
+    });
+
+    it('requires exactly one of text or file', async () => {
+      await expect(service.sendReply(userId, conversationId.toString(), {})).rejects.toThrow(/empty/);
+      await expect(service.sendReply(userId, conversationId.toString(), { text: 'Hi', mediaId })).rejects.toThrow(/separate/);
+    });
+
+    it('shows typing, and never fails when Facebook refuses it', async () => {
+      expect(await service.setTyping(userId, conversationId.toString(), true)).toEqual({ success: true });
+      expect(facebookClient.sendMessengerAction).toHaveBeenCalledWith('PAGE_1', 'PAGE_TOKEN', 'PSID_1', 'typing_on');
+      facebookClient.sendMessengerAction.mockRejectedValue(new Error('down'));
+      expect(await service.setTyping(userId, conversationId.toString(), false)).toEqual({ success: false });
+    });
+
+    it('does not signal typing outside the reply window or to users outside the workspace', async () => {
+      conversation.lastInboundAt = new Date(Date.now() - MESSENGER_REPLY_WINDOW_MS - 1);
+      expect(await service.setTyping(userId, conversationId.toString(), true)).toEqual({ success: false });
+      workspaceModel.findOne.mockResolvedValue(null);
+      await expect(service.setTyping(userId, conversationId.toString(), true)).rejects.toThrow(/access denied/);
+      expect(facebookClient.sendMessengerAction).not.toHaveBeenCalled();
+    });
+
+    it('marks the chat as seen in Messenger only when there was something unread', async () => {
+      await service.markAsRead(userId, conversationId.toString());
+      await new Promise(setImmediate);
+      expect(facebookClient.sendMessengerAction).not.toHaveBeenCalled();
+      conversation.unreadCount = 2;
+      await service.markAsRead(userId, conversationId.toString());
+      await new Promise(setImmediate);
+      expect(facebookClient.sendMessengerAction).toHaveBeenCalledWith('PAGE_1', 'PAGE_TOKEN', 'PSID_1', 'mark_seen');
     });
   });
 

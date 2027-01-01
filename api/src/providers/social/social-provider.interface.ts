@@ -9,11 +9,15 @@ import {
   AnalyticsParams,
   AnalyticsResult,
   AccountConnectedResult,
+  PublishOptions,
   AuthorizationUrlOptions,
 } from './social-provider.types';
 
 export interface SocialProvider {
   readonly platform: SocialPlatform;
+
+  /** False while the server has no credentials for this platform. Providers without it are always offered. */
+  isConfigured?(): boolean;
 
   /**
    * Generates the OAuth authorization URL with CSRF state and redirectUri.
@@ -23,7 +27,7 @@ export interface SocialProvider {
   /**
    * Exchanges an authorization code for short/long-lived access tokens.
    */
-  exchangeCode(code: string, redirectUri?: string): Promise<TokenResult>;
+  exchangeCode(code: string, redirectUri?: string, state?: string): Promise<TokenResult>;
 
   /**
    * Fetches the user or page profile information using the access token.
@@ -41,6 +45,9 @@ export interface SocialProvider {
    */
   onAccountConnected?(account: SocialAccountContext): Promise<AccountConnectedResult>;
 
+  /** True when onAccountConnected should run again because the setup it records is out of date. */
+  isAccountSetupOutdated?(metadata?: Record<string, any>): boolean;
+
   /**
    * Pre-disconnect hook (e.g. remove webhook subscription). Best effort.
    */
@@ -50,6 +57,9 @@ export interface SocialProvider {
    * Publishes a post (text, link, media) to the target social account.
    */
   publishPost(account: SocialAccountContext, post: PublishPostInput): Promise<PublishResult>;
+
+  /** Loads the choices this account offers for a new post. */
+  getPublishOptions?(account: SocialAccountContext): Promise<PublishOptions>;
 
   /**
    * Deletes a published post by external platform post ID.

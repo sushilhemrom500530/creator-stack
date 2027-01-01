@@ -12,6 +12,8 @@ export enum SocialPlatform {
   TIKTOK = 'tiktok',
   PINTEREST = 'pinterest',
   YOUTUBE = 'youtube',
+  /** Messaging only: nothing can be posted to it. */
+  WHATSAPP = 'whatsapp',
 }
 
 export enum SocialAccountStatus {

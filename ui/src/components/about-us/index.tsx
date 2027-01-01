@@ -23,7 +23,6 @@ import {
     Activity,
     Lock
 } from "lucide-react";
-import { FaGithub, FaLinkedin, FaXTwitter } from "react-icons/fa6";
 import "./index.css";
 
 const STATS = [
@@ -102,42 +101,36 @@ const TEAM_MEMBERS = [
         role: "Co-Founder & CEO",
         bio: "Former product lead at leading developer infrastructure companies. Passionate about empowering digital entrepreneurs worldwide.",
         image: "https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?auto=format&fit=crop&w=400&q=80",
-        social: { twitter: "#", linkedin: "#", github: "#" },
     },
     {
         name: "Alex Vance",
         role: "Co-Founder & CTO",
         bio: "Distributed systems architect with 12+ years optimizing high-concurrency event pipelines and social graph APIs.",
         image: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=400&q=80",
-        social: { twitter: "#", linkedin: "#", github: "#" },
     },
     {
         name: "Elena Rostova",
         role: "VP of Product & Design",
         bio: "Obsessed with creating frictionless editorial interfaces that feel like second nature for high-output creator teams.",
         image: "https://images.unsplash.com/photo-1580489944761-15a19d654956?auto=format&fit=crop&w=400&q=80",
-        social: { twitter: "#", linkedin: "#", github: "#" },
     },
     {
         name: "Marcus Chen",
         role: "Head of AI & Research",
         bio: "PhD in Natural Language Processing. Pioneering transparent audience resonance models and multimodal content generation.",
         image: "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=400&q=80",
-        social: { twitter: "#", linkedin: "#", github: "#" },
     },
     {
         name: "Sarah Jenkins",
         role: "VP of Creator Success",
         bio: "Former executive talent strategist managing digital brands with an aggregate reach of over 250M followers.",
         image: "https://images.unsplash.com/photo-1567532939604-b6b5b0db2604?auto=format&fit=crop&w=400&q=80",
-        social: { twitter: "#", linkedin: "#", github: "#" },
     },
     {
         name: "David Becker",
         role: "Lead Systems Architect",
         bio: "Specializes in multi-region failover, Kubernetes orchestration, and real-time streaming infrastructure.",
         image: "https://images.unsplash.com/photo-1500648767791-00dcc994a43e?auto=format&fit=crop&w=400&q=80",
-        social: { twitter: "#", linkedin: "#", github: "#" },
     },
 ];
 
@@ -468,17 +461,6 @@ export default function AboutUs() {
                             <p className={`about-team-bio ${themeClass}`}>
                                 {member.bio}
                             </p>
-                            <div className={`about-team-socials ${themeClass}`}>
-                                <a href={member.social.twitter} aria-label="Twitter" className={`about-team-social-link ${themeClass}`}>
-                                    <FaXTwitter className="w-3.5 h-3.5" />
-                                </a>
-                                <a href={member.social.linkedin} aria-label="LinkedIn" className={`about-team-social-link ${themeClass}`}>
-                                    <FaLinkedin className="w-3.5 h-3.5" />
-                                </a>
-                                <a href={member.social.github} aria-label="GitHub" className={`about-team-social-link ${themeClass}`}>
-                                    <FaGithub className="w-3.5 h-3.5" />
-                                </a>
-                            </div>
                         </div>
                     ))}
                 </div>

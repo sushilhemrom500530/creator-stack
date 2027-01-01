@@ -12,22 +12,32 @@ import { type AnyBulkWriteOperation, Model, Types } from 'mongoose';
 import { Conversation, ConversationDocument, MessageDirection } from './schemas/conversation.schema';
 import { Message, MessageAttachment, MessageDocument, MessageStatus } from './schemas/message.schema';
 import { Workspace, WorkspaceDocument } from '../workspaces/schemas/workspace.schema';
+import { assertWorkspaceCapability, hasWorkspaceCapability, WorkspaceCapability } from '../workspaces/utils/workspace-access.util';
 import {
   SocialAccount,
   SocialAccountDocument,
   SocialAccountStatus,
   SocialPlatform,
 } from '../social-accounts/schemas/social-account.schema';
+import { Media, MediaDocument } from '../uploads/schemas/media.schema';
 import { SocialAccountsService } from '../social-accounts/social-accounts.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { FacebookClient } from '../../providers/social/facebook/facebook.client';
 import { FacebookGraphError } from '../../providers/social/facebook/facebook.errors';
+import type { MessengerAttachmentType, MessengerSenderAction } from '../../providers/social/facebook/facebook.types';
+import { WhatsAppClient } from '../whatsapp/whatsapp.client';
+import { CHANNELS, INBOX_PLATFORMS, InboxPlatform, REPLY_WINDOW_MS, WhatsAppMediaType, canReply, isInboxPlatform, isPhoneNumber } from './channels';
 import { decryptToken } from '../../common/utils';
-import { ListConversationsDto, ListMessagesDto, SyncInboxDto } from './dto';
+import { ListConversationsDto, ListMessagesDto, SendMessageDto, SyncInboxDto } from './dto';
 import { MessengerAttachmentPayload, MessengerEvent } from './facebook-webhook.types';
 
-/** Messenger standard messaging window. */
-export const MESSENGER_REPLY_WINDOW_MS = 24 * 60 * 60 * 1000;
+/** Delivery only ever moves forward, whatever order the platform reports it in. */
+const STATUS_BEFORE: Record<string, MessageStatus[]> = {
+  [MessageStatus.SENT]: [],
+  [MessageStatus.DELIVERED]: [MessageStatus.SENT],
+  [MessageStatus.READ]: [MessageStatus.SENT, MessageStatus.DELIVERED],
+  [MessageStatus.FAILED]: [MessageStatus.SENT],
+};
 
 export interface IngestResult {
   stored: boolean;
@@ -35,7 +45,8 @@ export interface IngestResult {
   conversationId?: string;
 }
 
-interface NormalizedMessage {
+/** One message from any channel, ready to be stored. */
+export interface NormalizedMessage {
   participantId: string;
   direction: MessageDirection;
   senderId: string;
@@ -44,7 +55,11 @@ interface NormalizedMessage {
   text: string;
   attachments: MessageAttachment[];
   sentAt: Date;
+  /** Sent along by platforms that include the name with every message. */
+  participantName?: string;
 }
+
+type OutgoingFile = { type: MessengerAttachmentType | WhatsAppMediaType; url: string; name?: string };
 
 function isDuplicateKeyError(error: any): boolean {
   return error?.code === 11000;
@@ -92,24 +107,28 @@ export class InboxService {
     private readonly socialAccountsService: SocialAccountsService,
     private readonly notificationsService: NotificationsService,
     private readonly facebookClient: FacebookClient,
+    @InjectModel(Media.name) private readonly mediaModel: Model<MediaDocument>,
+    private readonly whatsappClient: WhatsAppClient,
   ) {}
 
   // ───────────────────────────── Access control ─────────────────────────────
 
-  private async assertWorkspaceAccess(workspaceId: string | Types.ObjectId, userId: string): Promise<void> {
+  private async assertWorkspaceAccess(workspaceId: string | Types.ObjectId, userId: string, capability: WorkspaceCapability = 'view'): Promise<WorkspaceDocument> {
     const userObjectId = toObjectId(userId, 'user id');
-    const workspace = await this.workspaceModel.exists({
+    const workspace = await this.workspaceModel.findOne({
       _id: typeof workspaceId === 'string' ? toObjectId(workspaceId, 'workspace id') : workspaceId,
       $or: [{ ownerId: userObjectId }, { 'members.userId': userObjectId }],
       isDeleted: false,
     });
     if (!workspace) throw new ForbiddenException('Workspace access denied.');
+    assertWorkspaceCapability(workspace, userId, capability);
+    return workspace;
   }
 
-  private async getConversationForUser(conversationId: string, userId: string): Promise<ConversationDocument> {
+  private async getConversationForUser(conversationId: string, userId: string, capability: WorkspaceCapability = 'view'): Promise<ConversationDocument> {
     const conversation = await this.conversationModel.findById(toObjectId(conversationId, 'conversation id'));
     if (!conversation) throw new NotFoundException('Conversation not found.');
-    await this.assertWorkspaceAccess(conversation.workspaceId, userId);
+    await this.assertWorkspaceAccess(conversation.workspaceId, userId, capability);
     return conversation;
   }
 
@@ -160,26 +179,68 @@ export class InboxService {
   }
 
   /**
-   * Stores one Messenger webhook event for a connected Facebook Page account.
+   * Stores one Messenger or Instagram webhook event for a connected account.
    * Idempotent: Meta retries deliveries and echoes our own sends, both are de-duplicated by `mid`.
    */
   async ingestMessengerEvent(account: SocialAccountDocument, event: MessengerEvent): Promise<IngestResult> {
     if (event.read || event.delivery) {
-      const watermark = (event.read || event.delivery!).watermark;
-      if (!Number.isFinite(watermark) || watermark <= 0) return { stored: false, duplicate: false };
-      await this.messageModel.updateMany({
-        socialAccountId: account._id,
-        recipientId: event.sender.id,
-        direction: MessageDirection.OUTBOUND,
-        status: { $in: event.read ? [MessageStatus.SENT, MessageStatus.DELIVERED] : [MessageStatus.SENT] },
-        sentAt: { $lte: new Date(watermark) },
-      }, { $set: { status: event.read ? MessageStatus.READ : MessageStatus.DELIVERED } });
-      this.publishChange(account.workspaceId);
+      await this.applyWatermark(account, event);
+      return { stored: false, duplicate: false };
+    }
+    if (event.message?.is_deleted && event.message.mid) {
+      await this.removeUnsent(account, event.message.mid);
       return { stored: false, duplicate: false };
     }
     const normalized = this.normalizeEvent(account.platformAccountId, event);
-    if (!normalized || !normalized.participantId) return { stored: false, duplicate: false };
+    return normalized?.participantId ? this.ingestMessage(account, normalized) : { stored: false, duplicate: false };
+  }
 
+  private async applyWatermark(account: SocialAccountDocument, event: MessengerEvent): Promise<void> {
+    let watermark: number | undefined = (event.read || event.delivery)?.watermark;
+    if (event.read?.mid) {
+      const read = await this.messageModel.findOne({ socialAccountId: account._id, platformMessageId: event.read.mid }).select('sentAt').lean();
+      watermark = read?.sentAt?.getTime();
+    }
+    if (!watermark || !Number.isFinite(watermark) || watermark <= 0) return;
+    const status = event.read ? MessageStatus.READ : MessageStatus.DELIVERED;
+    await this.messageModel.updateMany({
+      socialAccountId: account._id,
+      recipientId: event.sender.id,
+      direction: MessageDirection.OUTBOUND,
+      status: { $in: STATUS_BEFORE[status] },
+      sentAt: { $lte: new Date(watermark) },
+    }, { $set: { status } });
+    this.publishChange(account.workspaceId);
+  }
+
+  /** Someone who unsends a message expects it to be gone everywhere, so the content is erased. */
+  private async removeUnsent(account: SocialAccountDocument, mid: string): Promise<void> {
+    const message = await this.messageModel.findOneAndUpdate(
+      { socialAccountId: account._id, platformMessageId: mid },
+      { $set: { text: '', attachments: [], unsent: true } },
+      { new: true },
+    );
+    if (!message) return;
+    await this.conversationModel.updateOne(
+      { _id: message.conversationId, lastMessageAt: message.sentAt },
+      { $set: { lastMessageText: 'Message unsent' } },
+    );
+    this.publishChange(account.workspaceId, message.conversationId);
+  }
+
+  /** Applies a delivery report for one message we sent (WhatsApp). Returns false when the message is unknown. */
+  async updateDeliveryStatus(account: SocialAccountDocument, mid: string, status: MessageStatus, errorMessage?: string): Promise<boolean> {
+    const updated = await this.messageModel.findOneAndUpdate(
+      { socialAccountId: account._id, platformMessageId: mid, direction: MessageDirection.OUTBOUND, status: { $in: STATUS_BEFORE[status] || [] } },
+      { $set: { status, ...(errorMessage ? { errorMessage } : {}) } },
+      { new: true },
+    );
+    if (updated) this.publishChange(account.workspaceId, updated.conversationId);
+    return !!updated;
+  }
+
+  /** Stores one message of any channel, updates its conversation and alerts the team. Safe to repeat. */
+  async ingestMessage(account: SocialAccountDocument, normalized: NormalizedMessage): Promise<IngestResult> {
     if (normalized.mid && (await this.messageModel.exists({ socialAccountId: account._id, platformMessageId: normalized.mid }))) {
       await this.recoverMessageNotification(account, normalized);
       return { stored: false, duplicate: true };
@@ -195,6 +256,7 @@ export class InboxService {
           participantId: normalized.participantId,
           unreadCount: 0,
         },
+        ...(normalized.participantName ? { $set: { participantName: normalized.participantName } } : {}),
       },
       { upsert: true, new: true },
     );
@@ -256,14 +318,14 @@ export class InboxService {
 
   /** Best-effort lookup of the sender's name/avatar (requires pages_messaging). */
   private async enrichParticipant(account: SocialAccountDocument, conversation: ConversationDocument): Promise<void> {
-    if (account.platform !== SocialPlatform.FACEBOOK || !account.accessTokenEncrypted) return;
+    if (account.platform === SocialPlatform.WHATSAPP || !account.accessTokenEncrypted) return;
     try {
-      const profile = await this.facebookClient.getMessengerUserProfile(
-        conversation.participantId,
-        decryptToken(account.accessTokenEncrypted),
-      );
+      const token = decryptToken(account.accessTokenEncrypted);
+      const profile = account.platform === SocialPlatform.INSTAGRAM
+        ? await this.facebookClient.getInstagramUserProfile(conversation.participantId, token)
+        : await this.facebookClient.getMessengerUserProfile(conversation.participantId, token);
       if (!profile) return;
-      const name = profile.name || [profile.first_name, profile.last_name].filter(Boolean).join(' ').trim();
+      const name = profile.name || [profile.first_name, profile.last_name].filter(Boolean).join(' ').trim() || (profile.username ? `@${profile.username}` : '');
       if (!name && !profile.profile_pic) return;
       conversation.participantName = name || conversation.participantName;
       conversation.participantAvatarUrl = profile.profile_pic || conversation.participantAvatarUrl;
@@ -284,20 +346,21 @@ export class InboxService {
     occurredAt?: Date,
   ): Promise<void> {
     const who = conversation.participantName || 'Someone';
+    const { key, label } = CHANNELS[account.platform as InboxPlatform];
     await this.notificationsService.sendNotification({
       userId: account.userId.toString(),
       workspaceId: account.workspaceId.toString(),
-      title: `New Messenger message from ${who}`,
+      title: `New ${label} message from ${who}`,
       message: `${account.accountName}: ${preview || 'New message'}`,
       type: 'info',
       category: 'inbox',
       link: `/user/inbox?conversation=${conversation._id}`,
-      groupKey: `messenger:${conversation._id}`,
+      groupKey: `${key}:${conversation._id}`,
       platforms: [account.platform],
       accountName: account.accountName,
       accountIds: [account._id.toString()],
       eventType: 'message',
-      eventKey: messageId ? `messenger:${account._id}:${messageId}` : undefined,
+      eventKey: messageId ? `${key}:${account._id}:${messageId}` : undefined,
       occurredAt,
     });
   }
@@ -320,10 +383,12 @@ export class InboxService {
       .find({
         workspaceId: workspaceObjectId,
         isDeleted: false,
-        platform: SocialPlatform.FACEBOOK,
+        platform: { $in: INBOX_PLATFORMS },
       })
-      .select('_id accountName platform profilePictureUrl status metadata')
-      .lean();
+      .select('_id accountName username platform profilePictureUrl status metadata')
+      .lean()
+      // Instagram accounts take part once messaging is switched on for this installation.
+      .then((found) => found.filter((a) => a.platform !== SocialPlatform.INSTAGRAM || a.metadata?.webhooksSubscribed !== undefined));
     const accountIds = accounts.filter((a) => a.metadata?.connectionType !== 'profile').map((a) => a._id);
 
     const query: Record<string, any> = { workspaceId: workspaceObjectId, socialAccountId: { $in: accountIds } };
@@ -331,6 +396,7 @@ export class InboxService {
       const accountObjectId = toObjectId(dto.accountId, 'account id');
       query.socialAccountId = accountIds.some((id) => id.equals(accountObjectId)) ? accountObjectId : { $in: [] };
     }
+    if (dto.unread === 'true') query.unreadCount = { $gt: 0 };
     if (dto.search) {
       const safe = dto.search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       query.$or = [
@@ -353,14 +419,13 @@ export class InboxService {
     ]);
 
     const accountById = new Map(accounts.map((a) => [a._id.toString(), a]));
-    const now = Date.now();
 
     return {
       data: conversations.map((c) => {
         const account = accountById.get(c.socialAccountId.toString());
         return {
           ...c,
-          canReply: !!c.lastInboundAt && now - new Date(c.lastInboundAt).getTime() < MESSENGER_REPLY_WINDOW_MS,
+          canReply: canReply(c),
           account: account
             ? {
                 _id: account._id,
@@ -377,6 +442,7 @@ export class InboxService {
         _id: a._id,
         connectionType: a.metadata?.connectionType === 'profile' ? 'profile' : 'page',
         accountName: a.accountName,
+        username: a.username,
         platform: a.platform,
         profilePictureUrl: a.profilePictureUrl,
         status: a.status,
@@ -412,9 +478,7 @@ export class InboxService {
     return {
       conversation: {
         ...conversation.toObject(),
-        canReply:
-          !!conversation.lastInboundAt &&
-          Date.now() - conversation.lastInboundAt.getTime() < MESSENGER_REPLY_WINDOW_MS,
+        canReply: canReply(conversation),
       },
       data: page,
       hasMore,
@@ -423,15 +487,19 @@ export class InboxService {
 
   async markAsRead(userId: string, conversationId: string): Promise<{ success: boolean }> {
     const conversation = await this.getConversationForUser(conversationId, userId);
-    if (conversation.unreadCount > 0) {
+    // Someone who can only look must not clear the team's unread badge or send a "seen" signal.
+    const workspace = await this.assertWorkspaceAccess(conversation.workspaceId, userId);
+    if (conversation.unreadCount > 0 && hasWorkspaceCapability(workspace, userId, 'content')) {
       // Preserve messages that arrived after this read began; concurrent reads must not subtract twice.
       await this.conversationModel.updateOne(
         { _id: conversation._id, unreadCount: conversation.unreadCount },
         { $set: { unreadCount: 0 } },
       );
       this.publishChange(conversation.workspaceId, conversation._id as Types.ObjectId);
+      // Not awaited: opening a chat must never wait for (or fail because of) the platform.
+      void this.sendSenderAction(conversation, 'mark_seen');
     }
-    await this.notificationsService.markGroupAsRead(userId, `messenger:${conversation._id}`);
+    await this.notificationsService.markGroupAsRead(userId, `${CHANNELS[conversation.platform as InboxPlatform]?.key ?? 'messenger'}:${conversation._id}`);
     return { success: true };
   }
 
@@ -450,46 +518,131 @@ export class InboxService {
     return { unreadCount: result?.unreadCount || 0, unreadConversations: result?.unreadConversations || 0 };
   }
 
-  /**
-   * Sends a Messenger reply from the Page to the conversation participant.
-   */
-  async sendReply(userId: string, conversationId: string, rawText: string) {
-    const text = (rawText || '').trim();
-    if (!text) throw new BadRequestException('Message cannot be empty.');
+  /** Shows or hides "typing…" for the person while a teammate writes a reply. */
+  async setTyping(userId: string, conversationId: string, typing: boolean): Promise<{ success: boolean }> {
+    const conversation = await this.getConversationForUser(conversationId, userId, 'content');
+    return { success: await this.sendSenderAction(conversation, typing ? 'typing_on' : 'typing_off') };
+  }
 
-    const conversation = await this.getConversationForUser(conversationId, userId);
-    const account = await this.socialAccountModel.findOne({ _id: conversation.socialAccountId, isDeleted: false });
-
-    if (!account) {
-      throw new BadRequestException('The Facebook Page for this conversation is no longer connected.');
-    }
-    if (account.platform !== SocialPlatform.FACEBOOK || account.metadata?.connectionType === 'profile') {
-      throw new BadRequestException('Replies are only supported for Facebook Messenger conversations.');
-    }
-    if (account.status === SocialAccountStatus.NEEDS_REAUTH || account.status === SocialAccountStatus.REVOKED) {
-      throw new BadRequestException('Your Facebook Page needs to be reconnected before you can reply.');
-    }
-    if (!conversation.lastInboundAt || Date.now() - conversation.lastInboundAt.getTime() >= MESSENGER_REPLY_WINDOW_MS) {
-      throw new BadRequestException(
-        'Facebook only allows replies within 24 hours of the person\'s last message. You can reply once they message your Page again.',
-      );
-    }
-
-    let response: { message_id: string; recipient_id: string };
+  /** Cosmetic signals ("typing…", "seen"): best effort, never throws. */
+  private async sendSenderAction(conversation: ConversationDocument, action: MessengerSenderAction): Promise<boolean> {
     try {
-      response = await this.facebookClient.sendMessengerText(
+      if (!conversation.lastInboundAt || Date.now() - conversation.lastInboundAt.getTime() >= REPLY_WINDOW_MS) return false;
+      const account = await this.socialAccountModel.findOne({
+        _id: conversation.socialAccountId,
+        platform: { $in: [SocialPlatform.FACEBOOK, SocialPlatform.WHATSAPP] },
+        status: SocialAccountStatus.ACTIVE,
+        isDeleted: false,
+      });
+      if (!account || account.metadata?.connectionType === 'profile') return false;
+      if (account.platform === SocialPlatform.WHATSAPP) {
+        if (action !== 'mark_seen') return false;
+        const latest = await this.messageModel
+          .findOne({ conversationId: conversation._id, direction: MessageDirection.INBOUND, platformMessageId: { $type: 'string' } })
+          .sort({ sentAt: -1, _id: -1 }).select('platformMessageId').lean();
+        if (!latest?.platformMessageId) return false;
+        return await this.whatsappClient.markAsRead(account.platformAccountId, decryptToken(account.accessTokenEncrypted), latest.platformMessageId);
+      }
+      await this.facebookClient.sendMessengerAction(
         account.platformAccountId,
         decryptToken(account.accessTokenEncrypted),
         conversation.participantId,
-        text,
+        action,
       );
+      return true;
     } catch (error: any) {
-      if (error instanceof FacebookGraphError && error.requiresReauth) {
-        await this.socialAccountsService.markNeedsReauth(account._id.toString(), error.message);
-      }
+      this.logger.debug(`Inbox ${action} failed for conversation ${conversation._id}: ${error.message}`);
+      return false;
+    }
+  }
+
+  /** Resolves a library file of the conversation's own workspace into something the platform accepts. */
+  private async resolveAttachment(workspaceId: Types.ObjectId, platform: InboxPlatform, mediaId: string): Promise<OutgoingFile> {
+    const media = await this.mediaModel.findOne({ _id: toObjectId(mediaId, 'file id'), workspaceId, isDeleted: false });
+    if (!media) throw new NotFoundException('This file is no longer in your media library.');
+    return { type: CHANNELS[platform].fileType(media.mimeType, media.size), url: media.secureUrl, name: media.originalName };
+  }
+
+  /** Hands one message to the platform. Returns the id it was given. */
+  private async deliver(account: SocialAccountDocument, to: string, text: string, file: OutgoingFile | null): Promise<string> {
+    const token = decryptToken(account.accessTokenEncrypted);
+    if (account.platform === SocialPlatform.WHATSAPP) {
+      const sent = file
+        ? await this.whatsappClient.sendMediaMessage(account.platformAccountId, token, to, file.type as WhatsAppMediaType, file.url, undefined, file.name)
+        : await this.whatsappClient.sendTextMessage(account.platformAccountId, token, to, text, true);
+      return sent.messages[0].id;
+    }
+    const instagram = account.platform === SocialPlatform.INSTAGRAM;
+    // Instagram messages are sent through the Facebook Page the account is linked to.
+    const senderId: string | undefined = instagram ? account.metadata?.facebookPageId : account.platformAccountId;
+    if (!senderId) throw new BadRequestException('Reconnect this Instagram account to reply to messages.');
+    const sent = file
+      ? await this.facebookClient.sendMessengerAttachment(senderId, token, to, file as { type: MessengerAttachmentType; url: string })
+      : await this.facebookClient.sendMessengerText(senderId, token, to, text);
+    return sent.message_id;
+  }
+
+  /** Runs a platform call and turns a rejected token into a "reconnect" alert. */
+  async withReauth<T>(account: SocialAccountDocument, action: () => Promise<T>): Promise<T> {
+    try {
+      return await action();
+    } catch (error: any) {
+      if (error?.requiresReauth === true) await this.socialAccountsService.markNeedsReauth(account._id.toString(), error.message);
       throw new BadRequestException(error.message || 'Failed to send the message.');
     }
+  }
 
+  /**
+   * Sends one reply (text or a library file) from the connected account to the conversation participant.
+   */
+  async sendReply(userId: string, conversationId: string, dto: SendMessageDto) {
+    const text = (dto.text || '').trim();
+    if (!text && !dto.mediaId) throw new BadRequestException('Message cannot be empty.');
+    if (text && dto.mediaId) throw new BadRequestException('Send the file and the text as separate messages.');
+
+    const conversation = await this.getConversationForUser(conversationId, userId, 'content');
+    const account = await this.socialAccountModel.findOne({ _id: conversation.socialAccountId, isDeleted: false });
+
+    if (!account) {
+      throw new BadRequestException('The account for this conversation is no longer connected.');
+    }
+    if (!isInboxPlatform(account.platform) || account.metadata?.connectionType === 'profile') {
+      throw new BadRequestException('Replies are not supported for this account.');
+    }
+    const channel = CHANNELS[account.platform];
+    if (account.status === SocialAccountStatus.NEEDS_REAUTH || account.status === SocialAccountStatus.REVOKED) {
+      throw new BadRequestException(`Your ${channel.account} needs to be reconnected before you can reply.`);
+    }
+    if (account.platform === SocialPlatform.WHATSAPP && !isPhoneNumber(conversation.participantId)) {
+      throw new BadRequestException('WhatsApp did not share this person\'s phone number. Reply to them in the WhatsApp Business app.');
+    }
+    if (!canReply(conversation)) throw new BadRequestException(channel.windowClosed);
+    const problem = text ? channel.textProblem(text) : null;
+    if (problem) throw new BadRequestException(problem);
+
+    const file = dto.mediaId ? await this.resolveAttachment(conversation.workspaceId, account.platform, dto.mediaId) : null;
+    const mid = await this.withReauth(account, () => this.deliver(account, conversation.participantId, text, file));
+    return this.recordOutbound(account, conversation, userId, mid, text, file ? [file] : []);
+  }
+
+  /** A conversation, only when it belongs to this account. */
+  async getAccountConversation(account: SocialAccountDocument, conversationId: string): Promise<ConversationDocument> {
+    const conversation = await this.conversationModel.findOne({ _id: toObjectId(conversationId, 'conversation id'), socialAccountId: account._id });
+    if (!conversation) throw new NotFoundException('Conversation not found.');
+    return conversation;
+  }
+
+  /** Opens (or finds) the WhatsApp conversation with a phone number, for messages the business starts. */
+  async openConversation(account: SocialAccountDocument, participantId: string): Promise<ConversationDocument> {
+    return this.conversationModel.findOneAndUpdate(
+      { socialAccountId: account._id, participantId },
+      { $setOnInsert: { workspaceId: account.workspaceId, socialAccountId: account._id, platform: account.platform, participantId, unreadCount: 0 } },
+      { upsert: true, new: true },
+    );
+  }
+
+  /** Stores a message we just sent and moves its conversation to the top. */
+  async recordOutbound(account: SocialAccountDocument, conversation: ConversationDocument, userId: string, mid: string, text: string, attachments: MessageAttachment[]) {
     const sentAt = new Date();
     let message: MessageDocument | null;
     try {
@@ -498,12 +651,12 @@ export class InboxService {
         workspaceId: conversation.workspaceId,
         socialAccountId: account._id,
         platform: account.platform,
-        platformMessageId: response.message_id,
+        platformMessageId: mid,
         direction: MessageDirection.OUTBOUND,
         senderId: account.platformAccountId,
         recipientId: conversation.participantId,
         text,
-        attachments: [],
+        attachments,
         status: MessageStatus.SENT,
         sentAt,
         sentByUserId: new Types.ObjectId(userId),
@@ -511,8 +664,9 @@ export class InboxService {
     } catch (error) {
       if (!isDuplicateKeyError(error)) throw error;
       // The echo webhook was faster than us: attribute the stored echo to this user.
-      message = await this.messageModel.findOneAndUpdate(
-        { conversationId: conversation._id, platformMessageId: response.message_id },
+      // `Model<any>`: with the exact type, TypeScript gives up on this query as too deep.
+      message = await (this.messageModel as Model<any>).findOneAndUpdate(
+        { conversationId: conversation._id, platformMessageId: mid },
         { $set: { sentByUserId: new Types.ObjectId(userId) } },
         { new: true },
       );
@@ -522,7 +676,7 @@ export class InboxService {
       { _id: conversation._id },
       {
         $set: {
-          lastMessageText: previewText(text, []),
+          lastMessageText: previewText(text, attachments),
           lastMessageAt: sentAt,
           lastMessageDirection: MessageDirection.OUTBOUND,
         },
@@ -533,8 +687,20 @@ export class InboxService {
     return message;
   }
 
+  /** Opens a file someone sent on WhatsApp. WhatsApp keeps received files for about a week. */
+  async openAttachment(userId: string, messageId: string, index: number) {
+    const message = await this.messageModel.findById(toObjectId(messageId, 'message id'));
+    if (!message) throw new NotFoundException('Message not found.');
+    await this.assertWorkspaceAccess(message.workspaceId, userId);
+    const attachment = message.attachments[index];
+    const account = attachment?.mediaId ? await this.socialAccountModel.findOne({ _id: message.socialAccountId, isDeleted: false }) : null;
+    if (!attachment?.mediaId || !account) throw new NotFoundException('This file is no longer available.');
+    const file = await this.whatsappClient.openMedia(attachment.mediaId, decryptToken(account.accessTokenEncrypted));
+    return { ...file, name: attachment.name, mimeType: attachment.mimeType || file.mimeType };
+  }
+
   /**
-   * Imports recent Messenger history from Facebook (threads that existed before connecting,
+   * Imports recent Messenger or Instagram history (threads that existed before connecting,
    * or messages missed while webhooks were not configured).
    */
   async syncFacebookConversations(userId: string, accountId: string, dto: SyncInboxDto = {}) {
@@ -543,23 +709,27 @@ export class InboxService {
       isDeleted: false,
     });
     if (!account) throw new NotFoundException('Social account not found.');
-    await this.assertWorkspaceAccess(account.workspaceId, userId);
-    if (account.platform !== SocialPlatform.FACEBOOK || account.metadata?.connectionType === 'profile') {
-      throw new BadRequestException('Only Facebook Pages support Messenger sync.');
+    await this.assertWorkspaceAccess(account.workspaceId, userId, 'content');
+    const instagram = account.platform === SocialPlatform.INSTAGRAM;
+    const ownerPageId: string | undefined = instagram ? account.metadata?.facebookPageId : account.platformAccountId;
+    if ((account.platform !== SocialPlatform.FACEBOOK && !instagram) || account.metadata?.connectionType === 'profile' || !ownerPageId) {
+      throw new BadRequestException('This account cannot import older messages.');
     }
 
     const pageId = account.platformAccountId;
     const token = decryptToken(account.accessTokenEncrypted);
     let result;
     try {
-      result = await this.facebookClient.getPageConversations(pageId, token, dto.includeHistory ? 5 : 25, 20, dto.after);
+      result = await this.facebookClient.getPageConversations(ownerPageId, token, dto.includeHistory ? 5 : 25, 20, dto.after, instagram ? 'INSTAGRAM' : 'MESSENGER');
     } catch (error: any) {
       if (error instanceof FacebookGraphError && error.requiresReauth) {
         await this.socialAccountsService.markNeedsReauth(account._id.toString(), error.message);
       }
       if (error instanceof FacebookGraphError && error.isPermissionError) {
         throw new BadRequestException(
-          'Facebook did not allow reading Page messages. Reconnect the Page and allow the "Manage and access Page conversations in Messenger" permission.',
+          instagram
+            ? 'Instagram did not allow reading messages. Reconnect the account and allow access to messages. In the Instagram app, "Allow access to messages" must also be on.'
+            : 'Facebook did not allow reading Page messages. Reconnect the Page and allow the "Manage and access Page conversations in Messenger" permission.',
         );
       }
       throw new BadRequestException(error.message || 'Failed to sync Messenger conversations.');
@@ -584,7 +754,7 @@ export class InboxService {
           },
           $set: {
             platformConversationId: thread.id,
-            ...(participant.name ? { participantName: participant.name } : {}),
+            ...(participant.name || participant.username ? { participantName: participant.name || `@${participant.username}` } : {}),
           },
         },
         { upsert: true, new: true },

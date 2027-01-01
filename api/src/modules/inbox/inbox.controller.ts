@@ -1,12 +1,15 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Param, Patch, Post, Query, Res, UseGuards } from '@nestjs/common';
+import { Readable } from 'stream';
+import { pipeline } from 'stream/promises';
+import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseIntPipe, Patch, Post, Query, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
 import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 import { CurrentUser } from '../../common/decorators';
 import { JwtAuthGuard } from '../auth/guards';
 import { InboxService } from './inbox.service';
-import { ListConversationsDto, ListMessagesDto, SendMessageDto, SyncInboxDto } from './dto';
+import { ListConversationsDto, ListMessagesDto, SendMessageDto, SyncInboxDto, TypingDto } from './dto';
 
-@ApiTags('Inbox (Messenger)')
+@ApiTags('Inbox')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard)
 @Controller('inbox')
@@ -63,7 +66,27 @@ export class InboxController {
     @Param('id') conversationId: string,
     @Body() dto: SendMessageDto,
   ) {
-    return this.inboxService.sendReply(userId, conversationId, dto.text);
+    return this.inboxService.sendReply(userId, conversationId, dto);
+  }
+
+  @Get('messages/:id/attachments/:index')
+  @ApiOperation({ summary: 'Download a file received on WhatsApp' })
+  async openAttachment(@CurrentUser('userId') userId: string, @Param('id') id: string, @Param('index', ParseIntPipe) index: number, @Res() res: Response) {
+    const file = await this.inboxService.openAttachment(userId, id, index);
+    res.setHeader('Content-Type', file.mimeType);
+    if (file.size) res.setHeader('Content-Length', file.size);
+    // The sender chose this content: never let a browser run it as a page of ours.
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(file.name || 'file')}`);
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    await pipeline(Readable.fromWeb(file.body as any), res).catch(() => res.destroy());
+  }
+
+  @Post('conversations/:id/typing')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Show or hide the typing indicator in Messenger' })
+  setTyping(@CurrentUser('userId') userId: string, @Param('id') conversationId: string, @Body() dto: TypingDto) {
+    return this.inboxService.setTyping(userId, conversationId, dto.typing);
   }
 
   @Patch('conversations/:id/read')
@@ -74,6 +97,7 @@ export class InboxController {
   }
 
   @Post('accounts/:accountId/sync')
+  @Throttle({ default: { limit: 60, ttl: 60_000 } })
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Import recent Messenger conversations from Facebook' })
   sync(@CurrentUser('userId') userId: string, @Param('accountId') accountId: string, @Body() dto: SyncInboxDto) {

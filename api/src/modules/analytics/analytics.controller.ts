@@ -1,23 +1,30 @@
-import {
-  Controller,
-  Get,
-  Query,
-  UseGuards,
-  HttpStatus,
-} from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
+import { Body, Controller, Get, HttpCode, HttpStatus, Post, Query, UseGuards } from '@nestjs/common';
+import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { IsMongoId, IsNotEmpty, IsString, MaxLength } from 'class-validator';
+import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { AnalyticsService } from './analytics.service';
-import { CurrentUser } from '../../common/decorators';
-import { JwtAuthGuard } from '../auth/guards';
-import { WorkspaceReportingService } from './workspace-reporting.service';
 import { ReportingQueryDto } from './reporting-query.dto';
+import { WorkspaceReportingService } from './workspace-reporting.service';
 
-@ApiTags('Cross-Platform Analytics')
+class BestTimesQueryDto extends ReportingQueryDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(64)
+  timezone: string;
+}
+
+class WorkspaceDto {
+  @IsMongoId()
+  workspaceId: string;
+}
+
+@ApiTags('Analytics')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard)
 @Controller('analytics')
 export class AnalyticsController {
-  constructor(private readonly analyticsService: AnalyticsService, private readonly reporting: WorkspaceReportingService) {}
+  constructor(private readonly analytics: AnalyticsService, private readonly reporting: WorkspaceReportingService) {}
 
   @Get('workspace-report')
   report(@Query() query: ReportingQueryDto, @CurrentUser('userId') userId: string) {
@@ -29,72 +36,34 @@ export class AnalyticsController {
     return this.reporting.accountMetrics(query, userId);
   }
 
-  /**
-   * Get cross-platform metrics overview
-   */
-  @Get('overview')
-  @ApiOperation({ summary: 'Get aggregated impressions, reach, clicks, and platform distribution' })
-  @ApiQuery({ name: 'workspaceId', required: true })
-  @ApiQuery({ name: 'timeframe', required: false, enum: ['7d', '30d', '90d'] })
-  getOverview(
-    @Query('workspaceId') workspaceId: string,
-    @CurrentUser('userId') userId: string,
-    @Query('timeframe') timeframe?: string,
-  ) {
-    return this.analyticsService.getOverview(workspaceId, userId, timeframe || '30d');
+  @Get('history')
+  @ApiOperation({ summary: 'Followers, views and engagements per day' })
+  history(@Query() query: ReportingQueryDto, @CurrentUser('userId') userId: string) {
+    return this.analytics.history(query, userId);
   }
 
-  /**
-   * Get engagement & impression trends over time
-   */
-  @Get('trends')
-  @ApiOperation({ summary: 'Get historical impressions, engagements, and clicks time-series' })
-  @ApiQuery({ name: 'workspaceId', required: true })
-  @ApiQuery({ name: 'days', required: false, type: Number })
-  getTrends(
-    @Query('workspaceId') workspaceId: string,
-    @CurrentUser('userId') userId: string,
-    @Query('days') days?: number,
-  ) {
-    return this.analyticsService.getTrends(workspaceId, userId, days ? Number(days) : 7);
+  @Get('best-times')
+  @ApiOperation({ summary: 'When earlier posts did better than usual' })
+  bestTimes(@Query() query: BestTimesQueryDto, @CurrentUser('userId') userId: string) {
+    return this.analytics.bestTimes(query, query.timezone, userId);
   }
 
-  /**
-   * Get audience geography breakdown
-   */
-  @Get('geography')
-  @ApiOperation({ summary: 'Get global audience geography and reach breakdown' })
-  @ApiQuery({ name: 'workspaceId', required: true })
-  getGeography(
-    @Query('workspaceId') workspaceId: string,
-    @CurrentUser('userId') userId: string,
-  ) {
-    return this.analyticsService.getGeography(workspaceId, userId);
+  @Get('audience')
+  @ApiOperation({ summary: 'Followers by country' })
+  audience(@Query() query: ReportingQueryDto, @CurrentUser('userId') userId: string) {
+    return this.analytics.audience(query, userId);
   }
 
-  /**
-   * Get audience sentiment analysis
-   */
   @Get('sentiment')
-  @ApiOperation({ summary: 'Get sentiment scores, positive/negative breakdown, and top themes' })
-  @ApiQuery({ name: 'workspaceId', required: true })
-  getSentiment(
-    @Query('workspaceId') workspaceId: string,
-    @CurrentUser('userId') userId: string,
-  ) {
-    return this.analyticsService.getSentiment(workspaceId, userId);
+  @ApiOperation({ summary: 'Latest sentiment analysis of received messages' })
+  sentiment(@Query() query: WorkspaceDto, @CurrentUser('userId') userId: string) {
+    return this.analytics.getSentiment(query.workspaceId, userId);
   }
 
-  /**
-   * Get AI-recommended best times to post
-   */
-  @Get('best-time-to-post')
-  @ApiOperation({ summary: 'Get AI recommended publishing windows per platform' })
-  @ApiQuery({ name: 'workspaceId', required: true })
-  getBestTimeToPost(
-    @Query('workspaceId') workspaceId: string,
-    @CurrentUser('userId') userId: string,
-  ) {
-    return this.analyticsService.getBestTimeToPost(workspaceId, userId);
+  @Post('sentiment')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Analyse the last 30 days of received messages with AI' })
+  analyseSentiment(@Body() dto: WorkspaceDto, @CurrentUser('userId') userId: string) {
+    return this.analytics.analyseSentiment(dto.workspaceId, userId);
   }
 }

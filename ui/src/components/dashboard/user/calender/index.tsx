@@ -2,12 +2,14 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { Modal, Spin } from "antd";
+import { App, Modal, Spin } from "antd";
 import { CalendarDays, ChevronLeft, ChevronRight, Plus } from "lucide-react";
-import { postsApi, socialAccountsApi, type CalendarEntry } from "@/lib/api";
+import { postsApi, type CalendarEntry } from "@/lib/api";
 import { Select } from "@/components/reuseable/form-controls";
 import WorkspaceContent from "../shared/workspace-content";
+import AccountScopePicker, { useAccountScope } from "../shared/account-scope";
 import { addDays, calendarPeriod, dayKey, dayLabel, platformName, statuses, timeLabel, type CalendarView } from "./calendar-utils";
+import { canMove, onDay, reschedule } from "./reschedule";
 import PostPreview from "./post-preview";
 
 const control = "btn rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900";
@@ -31,10 +33,8 @@ function Entries({ entries, open }: { entries: CalendarEntry[]; open: (id: strin
 function WorkspaceCalendar({ workspaceId }: { workspaceId: string }) {
     const [anchor, setAnchor] = useState(() => new Date());
     const [view, setView] = useState<CalendarView>("month");
-    const [platform, setPlatform] = useState("");
-    const [accountId, setAccountId] = useState("");
-    const [accounts, setAccounts] = useState<{ _id: string; accountName: string; platform: string }[]>([]);
-    const [accountError, setAccountError] = useState("");
+    const scope = useAccountScope(workspaceId);
+    const { accountId, platform, ready: accountsReady } = scope;
     const [status, setStatus] = useState("");
     const [author, setAuthor] = useState({ id: "", label: "" });
     const [selectedDay, setSelectedDay] = useState<Date | null>(null);
@@ -43,17 +43,31 @@ function WorkspaceCalendar({ workspaceId }: { workspaceId: string }) {
     const [snapshot, setSnapshot] = useState<{ key: string; entries: CalendarEntry[] } | null>(null);
     const [problem, setProblem] = useState<{ key: string; message: string } | null>(null);
 
+    const { message } = App.useApp();
+    const [dragged, setDragged] = useState<CalendarEntry | null>(null);
+    const [dropDay, setDropDay] = useState("");
+    const drop = async (day: Date) => {
+        setDropDay("");
+        setDragged(null);
+        if (!dragged || dayKey(day) === dayKey(new Date(dragged.calendarAt))) return;
+        const at = onDay(dragged.calendarAt, day);
+        const show = (calendarAt: string) => setSnapshot((s) => s && { ...s, entries: s.entries.map((e) => (e._id === dragged._id ? { ...e, calendarAt } : e)) });
+        show(at.toISOString());
+        try { message.success(await reschedule(dragged._id, dragged.status, at)); setRetry((n) => n + 1); }
+        catch (error) { show(dragged.calendarAt); message.error(error instanceof Error ? error.message : "The post could not be moved."); }
+    };
+
     const { start, end, days } = calendarPeriod(anchor, view);
     const from = start.toISOString();
     const until = end.toISOString();
     const key = JSON.stringify([workspaceId, from, until, accountId, platform]);
+    const selectionKey = `${platform}:${accountId}`;
+    const [previousSelection, setPreviousSelection] = useState(selectionKey);
+    if (previousSelection !== selectionKey) {
+        setPreviousSelection(selectionKey); setSelectedDay(null); setSelectedPost("");
+    }
     useEffect(() => {
-        let active = true;
-        socialAccountsApi.getAccounts(workspaceId).then((items) => { if (active) { setAccounts(items); setAccountError(""); } })
-            .catch(() => { if (active) setAccountError("Account filters could not load. All workspace posts are still shown."); });
-        return () => { active = false; };
-    }, [workspaceId, retry]);
-    useEffect(() => {
+        if (!accountsReady) return;
         const controller = new AbortController();
         let loading = false;
         async function refresh() {
@@ -87,24 +101,22 @@ function WorkspaceCalendar({ workspaceId }: { workspaceId: string }) {
             window.removeEventListener("focus", refresh);
             document.removeEventListener("visibilitychange", refresh);
         };
-    }, [workspaceId, from, until, key, retry, accountId, platform]);
+    }, [workspaceId, from, until, key, retry, accountId, platform, accountsReady]);
 
-    const { byDay, platforms, authors, availableStatuses, count, totals } = useMemo(() => {
+    const { byDay, authors, availableStatuses, count, totals } = useMemo(() => {
         const byDay = new Map<string, CalendarEntry[]>();
-        const platforms = new Set<string>();
         const authors = new Map<string, string>();
         const availableStatuses = new Set<CalendarEntry["status"]>();
         let count = 0;
         const totals = { scheduled: 0, published: 0, attention: 0 };
         for (const p of snapshot?.key === key ? snapshot.entries : []) {
-            p.platforms.forEach((name) => platforms.add(name));
             availableStatuses.add(p.status);
             if (p.userId?.name) authors.set(p.userId._id, p.userId.name);
             if (status && status !== p.status) continue;
             if (author.id === "me" ? !p.isMine : author.id && p.userId?._id !== author.id) continue;
             if (p.status === "scheduled") totals.scheduled++;
             if (p.status === "published") totals.published++;
-            if (["failed", "partially_published", "awaiting_share"].includes(p.status)) totals.attention++;
+            if (["failed", "partially_published", "awaiting_share", "pending_approval"].includes(p.status)) totals.attention++;
             const date = dayKey(new Date(p.calendarAt));
             const group = byDay.get(date) || [];
             group.push(p);
@@ -112,29 +124,28 @@ function WorkspaceCalendar({ workspaceId }: { workspaceId: string }) {
             count++;
         }
         // Keep an active filter visible when navigating to a period without matches.
-        if (platform) platforms.add(platform);
         if (status) availableStatuses.add(status as CalendarEntry["status"]);
         if (author.id && author.id !== "me") authors.set(author.id, author.label);
-        accounts.forEach((a) => platforms.add(a.platform));
-        return { byDay, platforms: [...platforms].sort(), authors: [...authors].sort((a,b) => a[1].localeCompare(b[1])), availableStatuses, count, totals };
-    }, [snapshot, key, platform, status, author, accountId, accounts]);
+        return { byDay, authors: [...authors].sort((a,b) => a[1].localeCompare(b[1])), availableStatuses, count, totals };
+    }, [snapshot, key, status, author]);
 
     const today = dayKey(new Date());
     const title = view === "week"
         ? new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" }).formatRange(start, addDays(end, -1))
         : anchor.toLocaleDateString(undefined, { month: "long", year: "numeric" });
     const hasFilters = Boolean(platform || status || author.id || accountId);
-    const resetFilters = () => { setPlatform(""); setStatus(""); setAccountId(""); setAuthor({ id: "", label: "" }); };
+    const resetFilters = () => { scope.clear(); setStatus(""); setAuthor({ id: "", label: "" }); };
     const move = (step: number) => setAnchor((date) => view === "week" ? addDays(date, step * 7) : new Date(date.getFullYear(), date.getMonth() + step, 1));
     const openPost = (id: string) => { setSelectedDay(null); setSelectedPost(id); };
     const error = problem?.key === key ? problem.message : "";
-    const ready = snapshot?.key === key;
+    const ready = accountsReady && snapshot?.key === key;
 
     return <div className="space-y-5 p-4 sm:p-6 text-slate-800 dark:text-zinc-100">
         <header className="card p-6 flex flex-wrap items-center justify-between gap-3 dark:bg-[#1A1D21]">
             <div><p className="mb-2 text-xs font-semibold uppercase tracking-widest text-primary">Plan your next conversation</p><h1 className="flex items-center gap-2 text-2xl font-bold"><CalendarDays className="text-primary" /> Content calendar</h1><p className="mt-2 text-sm text-slate-500 dark:text-zinc-400">Plan ahead, review every publishing day, and keep your accounts in sync.</p></div>
             <Link href="/user/create-post" className="btn inline-flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-white"><Plus size={16} /> Create post</Link>
         </header>
+        <AccountScopePicker scope={scope} />
         <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">{[{ label: "Posts in view", value: count }, { label: "Scheduled", value: totals.scheduled }, { label: "Published", value: totals.published }, { label: "Needs attention", value: totals.attention }].map((item) => <div key={item.label} className="card p-5 dark:bg-[#1A1D21]"><p className="text-sm text-slate-500 dark:text-zinc-400">{item.label}</p><p className="mt-3 text-3xl font-semibold tabular-nums">{ready ? item.value : "—"}</p><p className="mt-2 text-xs text-slate-500 dark:text-zinc-400">{hasFilters ? "Matching current filters" : "Selected calendar period"}</p></div>)}</div>
         <section className="card space-y-4 p-3 sm:p-5 dark:bg-zinc-900">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -150,12 +161,6 @@ function WorkspaceCalendar({ workspaceId }: { workspaceId: string }) {
                 </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-                <Select aria-label="Platform" value={platform} onChange={(e) => { setPlatform(e.target.value); setAccountId(""); }} className={control}>
-                    <option value="">All platforms</option>{platforms.map((p) => <option key={p} value={p}>{platformName(p)}</option>)}
-                </Select>
-                <Select aria-label="Connected account" value={accountId} onChange={(e) => setAccountId(e.target.value)} className={control}>
-                    <option value="">All accounts</option>{accounts.filter((a) => !platform || a.platform === platform).map((a) => <option key={a._id} value={a._id}>{a.accountName} · {platformName(a.platform)}</option>)}
-                </Select>
                 <Select aria-label="Post status" value={status} onChange={(e) => setStatus(e.target.value)} className={control}>
                     <option value="">All statuses</option>{[...availableStatuses].sort().map((s) => <option key={s} value={s}>{statuses[s].label}</option>)}
                 </Select>
@@ -165,9 +170,8 @@ function WorkspaceCalendar({ workspaceId }: { workspaceId: string }) {
                 {hasFilters && <button onClick={resetFilters} className="btn px-2 text-xs font-semibold text-primary">Clear filters</button>}
                 <span className="ml-auto text-xs text-slate-500">{Intl.DateTimeFormat().resolvedOptions().timeZone}</span>
             </div>
-            {accountError && <p role="alert" className="text-sm text-amber-700">{accountError} <button className="btn underline" onClick={() => setRetry((r) => r + 1)}>Retry</button></p>}
             {error && <div role="alert" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">{error} <button className="btn underline" onClick={() => { setProblem(null); setRetry(retry + 1); }}>Retry</button></div>}
-            {!ready && !error && <div role="status" className="py-16 text-center"><Spin /> <span className="sr-only">Loading posts</span></div>}
+            {accountsReady && !ready && !error && <div role="status" className="py-16 text-center"><Spin /> <span className="sr-only">Loading posts</span></div>}
             {ready && <>
                 <p role="status" className="text-xs text-slate-500">{count ? `${count} ${count === 1 ? "post" : "posts"} in view` : hasFilters ? "No posts match these filters." : "No posts in this period."}</p>
                 {view === "list" ? days.filter((day) => byDay.has(dayKey(day))).map((day) =>
@@ -180,11 +184,11 @@ function WorkspaceCalendar({ workspaceId }: { workspaceId: string }) {
                         const posts = byDay.get(date) || [];
                         const isToday = date === today;
                         const limit = view === "week" ? 8 : 3;
-                        return <div key={date} className={`min-w-0 border-t border-r border-slate-100 p-1 last:border-r-0 sm:p-2 dark:border-zinc-800 ${view === "week" ? "min-h-48" : "min-h-20 sm:min-h-32"} ${day.getMonth() !== anchor.getMonth() && view === "month" ? "bg-slate-50 dark:bg-zinc-950" : ""}`}>
+                        return <div key={date} data-day={date} onDragOver={(e) => { if (dragged) { e.preventDefault(); setDropDay(date); } }} onDrop={(e) => { e.preventDefault(); void drop(day); }} className={`min-w-0 ${dropDay === date ? "outline-2 -outline-offset-2 outline-primary " : ""}border-t border-r border-slate-100 p-1 last:border-r-0 sm:p-2 dark:border-zinc-800 ${view === "week" ? "min-h-48" : "min-h-20 sm:min-h-32"} ${day.getMonth() !== anchor.getMonth() && view === "month" ? "bg-slate-50 dark:bg-zinc-950" : ""}`}>
                             <button aria-label={`${dayLabel(day)}, ${posts.length} posts`} aria-current={isToday ? "date" : undefined} onClick={() => setSelectedDay(day)} className={`btn flex h-7 w-7 items-center justify-center rounded-full text-xs font-semibold ${isToday ? "bg-primary text-white" : "hover:bg-primary/10"}`}>{day.getDate()}</button>
                             {posts.length > 0 && <button onClick={() => setSelectedDay(day)} className="btn mt-1 rounded bg-primary/10 px-1.5 py-0.5 text-xs font-semibold text-primary">{posts.length}<span className="hidden sm:inline"> {posts.length === 1 ? "post" : "posts"}</span></button>}
                             <div className="mt-1 hidden space-y-1 sm:block">{posts.slice(0, limit).map((p) =>
-                                <button key={p._id} onClick={() => openPost(p._id)} title={p.preview} className={`btn block w-full rounded-md px-2 py-1 text-left ${statuses[p.status].color}`}>
+                                <button key={p._id} draggable={canMove(p)} onDragStart={(e) => { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", p.preview); setDragged(p); }} onDragEnd={() => { setDragged(null); setDropDay(""); }} onClick={() => openPost(p._id)} title={p.preview} className={`btn block w-full ${canMove(p) ? "cursor-grab" : ""} rounded-md px-2 py-1 text-left ${statuses[p.status].color}`}>
                                     <span className="block truncate text-xs">{timeLabel(p.calendarAt)} · {statuses[p.status].label}</span>
                                     <span className="block truncate text-xs font-semibold">{p.preview}</span>
                                 </button>)}
@@ -199,8 +203,8 @@ function WorkspaceCalendar({ workspaceId }: { workspaceId: string }) {
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><p className="text-sm text-slate-500">{byDay.get(dayKey(selectedDay))?.length || 0} posts{hasFilters ? " matching filters" : " planned for this day"}</p><Link href={`/user/create-post?date=${selectedDay.getFullYear()}-${String(selectedDay.getMonth() + 1).padStart(2, "0")}-${String(selectedDay.getDate()).padStart(2, "0")}`} className="btn rounded-lg bg-primary px-3 py-2 text-sm font-semibold text-white">Create post for this day</Link></div>
             {byDay.has(dayKey(selectedDay)) ? <Entries entries={byDay.get(dayKey(selectedDay))!} open={openPost} /> : <p>No posts for this day{hasFilters ? " with these filters" : ""}.</p>}
         </Modal>}
-        <p className="text-xs text-slate-500 dark:text-zinc-400">Scheduled posts appear on their planned day, published posts on their publication day, and drafts on the day they were created. Each post is counted once. Times use {Intl.DateTimeFormat().resolvedOptions().timeZone}.</p>
-        {selectedPost && <PostPreview key={selectedPost} id={selectedPost} accountId={accountId} platform={platform} entry={snapshot?.key === key ? snapshot.entries.find((p) => p._id === selectedPost) : undefined} onClose={() => setSelectedPost("")} />}
+        <p className="text-xs text-slate-500 dark:text-zinc-400">This calendar contains posts managed in Creator Stack. Scheduled posts appear on their planned day, published posts on their publication day, and drafts on the day they were created. Drag a scheduled post to another day to move it, or open it to pick an exact time. Each post is counted once. Times use {Intl.DateTimeFormat().resolvedOptions().timeZone}.</p>
+        {selectedPost && <PostPreview key={selectedPost} id={selectedPost} accountId={accountId} platform={platform} entry={snapshot?.key === key ? snapshot.entries.find((p) => p._id === selectedPost) : undefined} onMoved={() => { setSelectedPost(""); setRetry((n) => n + 1); }} onClose={() => setSelectedPost("")} />}
     </div>;
 }
 

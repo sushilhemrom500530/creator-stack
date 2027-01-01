@@ -12,6 +12,7 @@ import {
 } from '../social-provider.types';
 import { ThreadsOAuth } from './threads.oauth';
 import { ThreadsClient } from './threads.client';
+import { isVideoUrl } from '../shared/platform-http';
 
 @Injectable()
 export class ThreadsProvider implements SocialProvider {
@@ -105,36 +106,20 @@ export class ThreadsProvider implements SocialProvider {
       let containerId: string;
       const mediaUrls = post.mediaUrls || [];
 
-      // 1. Create Media Container based on post content type
-      if (mediaUrls.length > 0) {
-        const firstMedia = mediaUrls[0];
-        const isVideo = post.options?.isVideo || firstMedia.match(/\.(mp4|mov|avi)$/i);
+      const create = (fields: Record<string, string>) => this.threadsClient.createContainer(threadsUserId, accessToken, fields);
+      const media = (url: string): Record<string, string> => isVideoUrl(url) ? { media_type: 'VIDEO', video_url: url } : { media_type: 'IMAGE', image_url: url };
+      const text: Record<string, string> = post.content ? { text: post.content } : {};
 
-        if (isVideo) {
-          const videoRes = await this.threadsClient.createVideoContainer(
-            threadsUserId,
-            accessToken,
-            firstMedia,
-            post.content,
-          );
-          containerId = videoRes.id;
-        } else {
-          const imageRes = await this.threadsClient.createImageContainer(
-            threadsUserId,
-            accessToken,
-            firstMedia,
-            post.content,
-          );
-          containerId = imageRes.id;
-        }
+      // 1. Prepare the post
+      if (mediaUrls.length > 1) {
+        // Carousel: every item is prepared first, and all must be ready before they can be combined.
+        const items = await Promise.all(mediaUrls.map((url) => create({ ...media(url), is_carousel_item: 'true' })));
+        await Promise.all(items.map((item) => this.threadsClient.pollContainerStatus(item.id, accessToken)));
+        containerId = (await create({ media_type: 'CAROUSEL', children: items.map((item) => item.id).join(','), ...text })).id;
+      } else if (mediaUrls.length === 1) {
+        containerId = (await create({ ...media(mediaUrls[0]), ...text })).id;
       } else {
-        const textRes = await this.threadsClient.createTextContainer(
-          threadsUserId,
-          accessToken,
-          post.content,
-          post.linkUrl,
-        );
-        containerId = textRes.id;
+        containerId = (await create({ media_type: 'TEXT', ...text, ...(post.linkUrl ? { link_attachment: post.linkUrl } : {}) })).id;
       }
 
       // 2. Poll Container Status until ready
@@ -148,7 +133,7 @@ export class ThreadsProvider implements SocialProvider {
       return {
         success: true,
         platformPostId: publishRes.id,
-        platformPostUrl: `https://www.threads.net/post/${publishRes.id}`,
+        platformPostUrl: await this.threadsClient.getPermalink(publishRes.id, accessToken),
         publishedAt: new Date(),
       };
     } catch (error: any) {

@@ -23,6 +23,14 @@ describe('FacebookClient', () => {
     (global as any).fetch = fetchMock;
   });
 
+  it('retains Page views when the separate like-reaction metric is denied', async () => {
+    fetchMock.mockImplementation(async (input: string) => new URL(input).searchParams.get('metric') === 'page_actions_post_reactions_like_total'
+      ? jsonResponse({ error: { code: 100, message: 'Metric unavailable' } }, false, 400)
+      : jsonResponse({ data: [{ name: 'page_media_view', values: [{ value: 42 }] }] }));
+    expect(await client.getPageInsights('PAGE', 'TOKEN', 100, 200)).toEqual({ data: [{ name: 'page_media_view', values: [{ value: 42 }] }] });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it('sends the token with an appsecret_proof and a JSON body when publishing to the feed', async () => {
     fetchMock.mockResolvedValue(jsonResponse({ id: '123_456' }));
 
@@ -98,6 +106,17 @@ describe('FacebookClient', () => {
       messaging_type: 'RESPONSE',
       message: { text: 'Hi there' },
     });
+  });
+
+  it('sends a file by URL and sender actions as separate Messenger calls', async () => {
+    fetchMock.mockImplementation(async () => jsonResponse({ recipient_id: 'PSID', message_id: 'm_2' }));
+    await client.sendMessengerAttachment('PAGE', 'T', 'PSID', { type: 'image', url: 'https://cdn/x.png' });
+    await client.sendMessengerAction('PAGE', 'T', 'PSID', 'typing_on');
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      recipient: { id: 'PSID' }, messaging_type: 'RESPONSE',
+      message: { attachment: { type: 'image', payload: { url: 'https://cdn/x.png', is_reusable: false } } },
+    });
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({ recipient: { id: 'PSID' }, sender_action: 'typing_on' });
   });
 
   it('loads older messages with a cursor on the same conversation when importing history', async () => {

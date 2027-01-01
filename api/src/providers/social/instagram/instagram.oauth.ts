@@ -104,7 +104,7 @@ export class InstagramOAuth {
       code,
     });
 
-    const response = await fetch(`${url}?${params.toString()}`, { method: 'GET' });
+    const response = await fetch(`${url}?${params.toString()}`, { method: 'GET', signal: AbortSignal.timeout(30_000) });
     const data = await response.json();
 
     if (!response.ok || data.error) {
@@ -130,7 +130,7 @@ export class InstagramOAuth {
       fb_exchange_token: shortLivedToken,
     });
 
-    const response = await fetch(`${url}?${params.toString()}`, { method: 'GET' });
+    const response = await fetch(`${url}?${params.toString()}`, { method: 'GET', signal: AbortSignal.timeout(30_000) });
     const data = await response.json();
 
     if (!response.ok || data.error) {
@@ -156,7 +156,7 @@ export class InstagramOAuth {
 
     const url = `${this.getGraphApiUrl()}/me/accounts?fields=${fields}&access_token=${userAccessToken}`;
 
-    const response = await fetch(url, { method: 'GET' });
+    const response = await fetch(url, { method: 'GET', signal: AbortSignal.timeout(30_000) });
     const data: InstagramAccountsBridgeResponse = await response.json();
 
     if (!response.ok || (data as any).error) {

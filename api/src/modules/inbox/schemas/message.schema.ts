@@ -23,6 +23,13 @@ export class MessageAttachment {
 
   @Prop()
   name?: string;
+
+  /** WhatsApp file id. The file needs our token to read, so it is served through the API instead of a url. */
+  @Prop()
+  mediaId?: string;
+
+  @Prop()
+  mimeType?: string;
 }
 
 export const MessageAttachmentSchema = SchemaFactory.createForClass(MessageAttachment);
@@ -65,6 +72,14 @@ export class Message {
 
   @Prop({ type: Date, required: true })
   sentAt: Date;
+
+  /** Why the platform could not deliver an outbound message. */
+  @Prop({ type: String, default: null })
+  errorMessage?: string | null;
+
+  /** The person took the message back; its content is removed here too. */
+  @Prop({ default: false })
+  unsent: boolean;
 
   /** Dashboard user who sent an outbound reply (null for replies sent from Facebook itself). */
   @Prop({ type: Types.ObjectId, ref: 'User', default: null })

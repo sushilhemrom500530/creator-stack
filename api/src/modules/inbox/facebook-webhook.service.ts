@@ -14,10 +14,14 @@ import { InboxService } from './inbox.service';
 import { verifyMetaSignature } from './utils/meta-signature.util';
 import {
   FeedChangeValue,
+  InstagramCommentValue,
   PageWebhookEntry,
   PageWebhookPayload,
   WebhookProcessingSummary,
 } from './facebook-webhook.types';
+
+/** Opens the post's comments in the inbox. */
+const commentsLink = (postId: unknown, accountId: unknown) => `/user/inbox?view=comments&post=${postId}&account=${accountId}`;
 
 @Injectable()
 export class FacebookWebhookService {
@@ -57,7 +61,7 @@ export class FacebookWebhookService {
       failures: 0,
     };
 
-    if (!payload || payload.object !== 'page' || !Array.isArray(payload.entry)) {
+    if (!payload || !['page', 'instagram'].includes(payload.object) || !Array.isArray(payload.entry)) {
       this.logger.debug(`Ignoring webhook payload for object '${payload?.object}'.`);
       return summary;
     }
@@ -65,7 +69,7 @@ export class FacebookWebhookService {
     for (const entry of payload.entry) {
       summary.entries++;
       try {
-        await this.handleEntry(entry, summary);
+        await this.handleEntry(entry, summary, payload.object === 'instagram' ? SocialPlatform.INSTAGRAM : SocialPlatform.FACEBOOK);
       } catch (error: any) {
         summary.failures++;
         this.logger.error(`Failed to process webhook entry for Page ${entry?.id}: ${error.message}`, error.stack);
@@ -75,16 +79,16 @@ export class FacebookWebhookService {
     return summary;
   }
 
-  private async handleEntry(entry: PageWebhookEntry, summary: WebhookProcessingSummary): Promise<void> {
+  private async handleEntry(entry: PageWebhookEntry, summary: WebhookProcessingSummary, platform: SocialPlatform): Promise<void> {
     // The same Page can be connected in several workspaces; every one of them should get the event.
     const accounts = await this.socialAccountModel.find({
-      platform: SocialPlatform.FACEBOOK,
+      platform,
       platformAccountId: entry.id,
       isDeleted: false,
     });
 
     if (accounts.length === 0) {
-      this.logger.warn(`Received webhook for Page ${entry.id}, but it is not connected to any workspace.`);
+      this.logger.warn(`Received webhook for ${platform} account ${entry.id}, but it is not connected to any workspace.`);
       summary.skipped++;
       return;
     }
@@ -104,13 +108,17 @@ export class FacebookWebhookService {
     }
 
     for (const change of entry.changes || []) {
-      if (change.field !== 'feed' || !change.value) {
+      const instagram = platform === SocialPlatform.INSTAGRAM;
+      if (change.field !== (instagram ? 'comments' : 'feed') || !change.value) {
         summary.skipped++;
         continue;
       }
       for (const account of accounts) {
         try {
-          if (await this.handleFeedChange(account, change.value, entry.time)) summary.feedNotifications++;
+          const notified = instagram
+            ? await this.handleInstagramComment(account, change.value as InstagramCommentValue)
+            : await this.handleFeedChange(account, change.value as FeedChangeValue, entry.time);
+          if (notified) summary.feedNotifications++;
           else summary.skipped++;
         } catch (error: any) {
           summary.failures++;
@@ -118,6 +126,33 @@ export class FacebookWebhookService {
         }
       }
     }
+  }
+
+  /** Alerts the team about a comment on an Instagram post published from CreatorStack. */
+  private async handleInstagramComment(account: SocialAccountDocument, value: InstagramCommentValue): Promise<boolean> {
+    const commentId = value.comment_id || value.id;
+    if (!commentId || !value.media?.id || value.from?.id === account.platformAccountId) return false;
+    const post = await this.postModel
+      .findOne({ targets: { $elemMatch: { externalPostId: value.media.id, accountId: account._id } }, workspaceId: account.workspaceId, isDeleted: false })
+      .select('_id')
+      .lean();
+    if (!post) return false;
+    const who = value.from?.username ? `@${value.from.username}` : 'Someone';
+    await this.notificationsService.sendNotification({
+      userId: account.userId.toString(),
+      workspaceId: account.workspaceId.toString(),
+      platforms: ['instagram'],
+      accountName: account.accountName,
+      accountIds: [account._id.toString()],
+      eventType: 'comment',
+      eventKey: `instagram-comment:${account._id}:${commentId}`,
+      title: `${who} commented on your Instagram post`,
+      message: value.text || `${who} commented on ${account.accountName}.`,
+      type: 'info',
+      category: 'engagement',
+      link: commentsLink(post._id, account._id),
+    });
+    return true;
   }
 
   /**
@@ -176,7 +211,7 @@ export class FacebookWebhookService {
         message: snippet || `${who} ${action} on ${account.accountName}.`,
         type: 'info',
         category: 'engagement',
-        link: `/user/posts/view/${post._id}`,
+        link: value.item === 'comment' ? commentsLink(post._id, account._id) : `/user/posts/view/${post._id}`,
       });
       return true;
     }

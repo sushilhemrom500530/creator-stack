@@ -1,19 +1,16 @@
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsArray, IsNotEmpty, IsOptional, IsString } from 'class-validator';
+import { Transform } from 'class-transformer';
+import { ApiProperty } from '@nestjs/swagger';
+import { IsMongoId, IsNotEmpty, IsString, MaxLength } from 'class-validator';
 
 export class AiChatDto {
   @ApiProperty({ example: '66a123456789abcdef123456' })
-  @IsString()
-  @IsNotEmpty()
+  @IsMongoId()
   workspaceId: string;
 
   @ApiProperty({ example: 'Give me 3 innovative campaign ideas for Black Friday on Instagram Reels.' })
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   @IsString()
   @IsNotEmpty()
+  @MaxLength(8000)
   message: string;
-
-  @ApiPropertyOptional({ example: [{ role: 'user', content: 'Hello' }, { role: 'assistant', content: 'Hi there!' }] })
-  @IsArray()
-  @IsOptional()
-  history?: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>;
 }

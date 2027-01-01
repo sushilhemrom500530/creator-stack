@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useTheme } from "@/providers/mode-theme";
 import { Play } from "lucide-react";
 import "./index.css";
@@ -42,15 +43,15 @@ export default function BannerSection() {
 
           {/* Buttons */}
           <div className="flex flex-wrap items-center gap-4 mt-2">
-            <button className="btn banner-btn-start">
+            <Link href="/auth/register" className="btn banner-btn-start">
               Start Free
-            </button>
-            <button className={"btn " + (`banner-btn-demo group ${themeClass}`)}>
+            </Link>
+            <Link href="#how-it-works" className={"btn " + (`banner-btn-demo group ${themeClass}`)}>
               <span className="banner-play-circle group-hover:bg-[#14b8a6]/20">
                 <Play size={14} className="text-[#14b8a6] fill-[#14b8a6] ml-0.5" />
               </span>
-              Watch Demo
-            </button>
+              See How It Works
+            </Link>
           </div>
         </div>
 

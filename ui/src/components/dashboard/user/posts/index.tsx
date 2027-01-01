@@ -7,6 +7,7 @@ import { useSearchParams, useRouter, usePathname } from "next/navigation";
 import { Table, Input, Select, Tag, Popconfirm, App, Tooltip, Modal } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import {
+    ClipboardCheck,
     PenSquare,
     Search,
     Filter,
@@ -58,10 +59,13 @@ export interface PostRecord {
     baseContent: string;
     mediaUrls: string[];
     targets: PostTargetRecord[];
-    status: 'draft' | 'scheduled' | 'publishing' | 'published' | 'partially_published' | 'awaiting_share' | 'failed' | 'archived';
+    status: 'draft' | 'pending_approval' | 'scheduled' | 'publishing' | 'published' | 'partially_published' | 'awaiting_share' | 'failed' | 'archived';
     scheduledAt?: string;
     publishedAt?: string;
     createdAt: string;
+    updatedAt?: string;
+    workspaceId?: string;
+    approval?: { state: 'pending' | 'approved' | 'rejected'; publishNow?: boolean; note?: string } | null;
     tags?: string[];
 }
 
@@ -157,7 +161,9 @@ function UserPostsInner({ workspaceId }: { workspaceId: string }) {
             message.loading("Dispatching post across selected social networks...", 1.5);
             const published = await publishingApi.publishNow(postId);
             const awaiting = (published?.targets || []).find((t: PostTargetRecord) => t.status === "awaiting_share");
-            if (awaiting) {
+            if (published.status === "pending_approval") {
+                message.success("Sent for approval. It goes out once a reviewer approves it.");
+            } else if (awaiting) {
                 message.info("Almost done — finish your post on Facebook.");
                 setShareTarget(toFacebookShareTarget(published, awaiting));
             } else if (published.status === "published") {
@@ -180,7 +186,8 @@ function UserPostsInner({ workspaceId }: { workspaceId: string }) {
             message.loading(`Retrying publish on ${platform.toUpperCase()}...`, 1.5);
             const updated = await publishingApi.retryTarget(postId, accountId) as PostRecord;
             const target = updated.targets.find((t) => (typeof t.accountId === "string" ? t.accountId : t.accountId?._id) === accountId);
-            if (target?.status === "published") message.success(`Published to ${platformName(platform)}.`);
+            if (updated.status === "pending_approval") message.success("Sent for approval first.");
+            else if (target?.status === "published") message.success(`Published to ${platformName(platform)}.`);
             else if (target?.status === "awaiting_share") setShareTarget(toFacebookShareTarget(updated, target));
             else message.error(target?.errorMessage || "Publishing did not complete.");
             loadPosts();
@@ -329,6 +336,12 @@ function UserPostsInner({ workspaceId }: { workspaceId: string }) {
                         <FaFacebook className="w-3.5 h-3.5" /> Ready to share
                     </Tag>
                 );
+            case "pending_approval":
+                return (
+                    <Tag className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-orange-50 text-orange-800 border-orange-200">
+                        <ClipboardCheck className="w-3.5 h-3.5" /> Needs approval
+                    </Tag>
+                );
             case "scheduled":
                 return (
                     <Tag className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-blue-50 text-blue-700 border-blue-200">
@@ -459,7 +472,7 @@ function UserPostsInner({ workspaceId }: { workspaceId: string }) {
                     {/* Instant Publish / Retry All button */}
                     {(record.status === "draft" || record.status === "scheduled" || record.status === "failed" || record.status === "partially_published") && (
                         <Tooltip title={record.status === "failed" ? "Retry Publishing" : "Publish Now"}>
-                            <button
+                            <button aria-label="Publish now"
                                 onClick={() => handlePublishNow(record._id)}
                                 disabled={actionLoadingId === record._id}
                                 className="btn p-2 rounded-lg bg-purple-50 hover:bg-purple-100 text-purple-600 transition cursor-pointer"
@@ -472,7 +485,7 @@ function UserPostsInner({ workspaceId }: { workspaceId: string }) {
                     {/* Edit button */}
                     {record.status !== "published" && record.status !== "publishing" && (
                         <Tooltip title="Edit Post">
-                            <button
+                            <button aria-label="Edit post"
                                 onClick={() => handleOpenEdit(record)}
                                 className="btn p-2 rounded-lg bg-slate-100 hover:bg-amber-50 text-slate-600 hover:text-amber-600 transition cursor-pointer"
                             >
@@ -491,7 +504,7 @@ function UserPostsInner({ workspaceId }: { workspaceId: string }) {
                             cancelText="Cancel"
                             okButtonProps={{ danger: true }}
                         >
-                            <button className="btn p-2 rounded-lg bg-slate-100 hover:bg-rose-50 text-slate-600 hover:text-rose-600 transition cursor-pointer">
+                            <button aria-label="Delete post" className="btn p-2 rounded-lg bg-slate-100 hover:bg-rose-50 text-slate-600 hover:text-rose-600 transition cursor-pointer">
                                 <Trash2 className="w-4 h-4" />
                             </button>
                         </Popconfirm>
@@ -597,6 +610,13 @@ function UserPostsInner({ workspaceId }: { workspaceId: string }) {
                 </div>
             )}
 
+            {Boolean(summary?.pendingApproval) && summary && statusFilter !== "pending_approval" && (
+                <div className="card flex flex-wrap items-center justify-between gap-3 border border-orange-200 p-4 dark:border-orange-500/30">
+                    <p className="flex items-center gap-3 text-sm font-semibold"><ClipboardCheck className="text-orange-700 dark:text-orange-300" />{summary.pendingApproval} {summary.pendingApproval === 1 ? "post is" : "posts are"} waiting for approval</p>
+                    <button onClick={() => { setStatusFilter("pending_approval"); setPage(1); }} className="btn rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-white">Show them</button>
+                </div>
+            )}
+
             {/* Filter Section */}
             <div className="card p-5 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
@@ -648,6 +668,7 @@ function UserPostsInner({ workspaceId }: { workspaceId: string }) {
                                 { value: "published", label: "✅ Published" },
                                 { value: "awaiting_share", label: "📣 Ready to share" },
                                 { value: "partially_published", label: "⚠️ Partial Delivery" },
+                                { value: "pending_approval", label: "📝 Needs approval" },
                                 { value: "scheduled", label: "🕒 Scheduled" },
                                 { value: "publishing", label: "🔄 Publishing" },
                                 { value: "draft", label: "📝 Draft" },

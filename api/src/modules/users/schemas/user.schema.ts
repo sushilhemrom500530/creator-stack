@@ -15,6 +15,18 @@ export class User {
   @Prop({ required: true, select: false })
   password: string;
 
+  /** Google or Facebook accounts that may sign in as this user. */
+  @Prop({ type: [{ _id: false, provider: String, id: String }], default: [], select: false })
+  socialLogins?: Array<{ provider: string; id: string }>;
+
+  /** One-time code that finishes a social sign-in. */
+  @Prop({ type: { _id: false, hash: String, expiresAt: Date }, select: false })
+  loginCode?: { hash: string; expiresAt: Date };
+
+  /** Joined through a provider that does not promise the address was checked. Cleared once the person proves it is theirs. */
+  @Prop({ default: false })
+  emailUnverified?: boolean;
+
   @Prop({ type: [String], enum: Role, default: [Role.USER] })
   roles: Role[];
 
@@ -47,6 +59,9 @@ export class User {
         device: { type: String },
         createdAt: { type: Date, default: Date.now },
         lastActiveAt: { type: Date, default: Date.now },
+        refreshTokenHash: { type: String },
+        previousRefreshTokenHash: { type: String },
+        refreshedAt: { type: Date },
       },
     ],
     default: [],
@@ -60,6 +75,9 @@ export class User {
     device?: string;
     createdAt?: Date;
     lastActiveAt?: Date;
+    refreshTokenHash?: string;
+    previousRefreshTokenHash?: string;
+    refreshedAt?: Date;
   }>;
 }
 
@@ -68,3 +86,5 @@ export const UserSchema = SchemaFactory.createForClass(User);
 // Database indexes for production performance
 UserSchema.index({ isDeleted: 1, createdAt: -1 });
 UserSchema.index({ isDeleted: 1, status: 1 });
+UserSchema.index({ 'socialLogins.id': 1 }, { sparse: true });
+UserSchema.index({ 'loginCode.hash': 1 }, { sparse: true });

@@ -20,7 +20,7 @@ import {
     RotateCcw,
     CalendarClock,
 } from "lucide-react";
-import { FaTwitter, FaLinkedin, FaFacebook, FaInstagram, FaThreads } from "react-icons/fa6";
+import { FaXTwitter, FaLinkedin, FaFacebook, FaInstagram, FaThreads, FaYoutube, FaTiktok, FaPinterest } from "react-icons/fa6";
 import type { IconType } from "react-icons";
 import {
     socialAccountsApi,
@@ -34,17 +34,21 @@ import FacebookShareDialog, {
     toFacebookShareTarget,
     type FacebookShareTarget,
 } from "@/components/dashboard/user/shared/facebook-share-dialog";
+import { COMPOSER_DRAFT } from "@/lib/session";
 import PublishDialog, { type PublishChoice } from "./publish-dialog";
+import PlatformOptions, { PLATFORMS_WITH_OPTIONS } from "./platform-options";
 import {
     ACCEPT_ATTRIBUTE,
     PLATFORM_LIMITS,
     characterLimit,
     mediaKindOf,
     runWithConcurrency,
+    textLength,
     validateComposer,
     validateFileForUpload,
     validateMediaSet,
     type MediaKind,
+    type TargetOptions,
 } from "./post-rules";
 
 interface ConnectedAccount {
@@ -114,8 +118,11 @@ const PLATFORM_META: Record<string, { label: string; icon: IconType; color: stri
     facebook: { label: "Facebook", icon: FaFacebook, color: "bg-blue-600" },
     instagram: { label: "Instagram", icon: FaInstagram, color: "bg-pink-600" },
     threads: { label: "Threads", icon: FaThreads, color: "bg-zinc-900" },
-    x: { label: "X / Twitter", icon: FaTwitter, color: "bg-sky-500" },
+    x: { label: "X", icon: FaXTwitter, color: "bg-zinc-900" },
     linkedin: { label: "LinkedIn", icon: FaLinkedin, color: "bg-blue-700" },
+    youtube: { label: "YouTube", icon: FaYoutube, color: "bg-red-600" },
+    tiktok: { label: "TikTok", icon: FaTiktok, color: "bg-zinc-900" },
+    pinterest: { label: "Pinterest", icon: FaPinterest, color: "bg-red-700" },
 };
 
 const BLOCKED_STATUSES = new Set(["needs_reauth", "revoked", "expired"]);
@@ -138,6 +145,7 @@ export default function CreatePostComponent() {
     const [isDragging, setIsDragging] = useState(false);
     const [showLink, setShowLink] = useState(false);
     const [linkUrl, setLinkUrl] = useState("");
+    const [targetOptions, setTargetOptions] = useState<Record<string, TargetOptions>>({});
 
     const [isGenerating, setIsGenerating] = useState(false);
     const [publishDialogOpen, setPublishDialogOpen] = useState(false);
@@ -162,6 +170,15 @@ export default function CreatePostComponent() {
         [],
     );
 
+    // Text sent here by the AI assistant. Read after the first render, because the server has no session storage.
+    useEffect(() => {
+        const draft = sessionStorage.getItem(COMPOSER_DRAFT);
+        if (!draft) return;
+        sessionStorage.removeItem(COMPOSER_DRAFT);
+        // eslint-disable-next-line react-hooks/set-state-in-effect
+        setContent(draft);
+    }, []);
+
     // Runs once on mount (isLoadingAccounts starts true).
     const loadAccounts = useCallback(async () => {
         try {
@@ -169,7 +186,7 @@ export default function CreatePostComponent() {
             setWorkspaceId(wsId);
             const list = await socialAccountsApi.getAccounts(wsId);
             const supported = (list || []).filter((a: ConnectedAccount) => PLATFORM_META[a.platform] &&
-                !(a.platform === "facebook" && a.metadata?.connectionType === "page" && a.metadata.canPublish === false));
+                a.platform !== "whatsapp" && !(a.platform === "facebook" && a.metadata?.connectionType === "page" && a.metadata.canPublish === false));
             setAccounts(supported);
             // Pre-select the main Facebook account (falling back to active Facebook Pages) so the common flow is one click.
             setSelectedAccountIds((prev) => {
@@ -197,7 +214,8 @@ export default function CreatePostComponent() {
     const hasFacebook = selectedPlatforms.includes("facebook");
     const hasAssisted = selectedAccounts.some(isAssistedAccount);
     const { limit: charLimit, platform: limitingPlatform } = characterLimit(selectedPlatforms);
-    const overLimit = content.length > charLimit;
+    const contentLength = textLength(limitingPlatform, content);
+    const overLimit = contentLength > charLimit;
     const previewAccount = selectedAccounts.find((a) => a.platform === "facebook") || selectedAccounts[0];
 
     const uploadingCount = media.filter((m) => m.status === "uploading").length;
@@ -213,8 +231,9 @@ export default function CreatePostComponent() {
                 linkUrl,
                 uploading: uploadingCount,
                 failedUploads: failedCount,
+                options: selectedAccounts.map((a) => targetOptions[a._id]),
             }),
-        [selectedPlatforms, content, media, linkUrl, uploadingCount, failedCount],
+        [selectedPlatforms, selectedAccounts, targetOptions, content, media, linkUrl, uploadingCount, failedCount],
     );
 
     const toggleAccount = (account: ConnectedAccount) => {
@@ -240,7 +259,7 @@ export default function CreatePostComponent() {
             const controller = new AbortController();
             patchMedia(item.key, { status: "uploading", progress: 0, error: undefined, controller });
             try {
-                const uploaded = await uploadsApi.uploadCloudinary(item.file, workspaceId, {
+                const uploaded = await uploadsApi.upload(item.file, workspaceId, {
                     signal: controller.signal,
                     onProgress: (progress) => patchMedia(item.key, { progress }),
                 });
@@ -339,7 +358,8 @@ export default function CreatePostComponent() {
             accountId: a._id,
             platform: a.platform,
             options: {
-                ...(linkUrl.trim() && a.platform === "facebook" ? { linkUrl: linkUrl.trim() } : {}),
+                ...targetOptions[a._id],
+                ...(linkUrl.trim() && a.platform !== "instagram" ? { linkUrl: linkUrl.trim() } : {}),
                 ...(a.platform === "facebook" && readyMedia.some((m) => m.type === "video") ? { isVideo: true } : {}),
             },
         })),
@@ -371,6 +391,12 @@ export default function CreatePostComponent() {
         setMedia([]);
         setLinkUrl("");
         setShowLink(false);
+        setTargetOptions({});
+    };
+
+    const sentForApproval = () => {
+        message.success("Sent for approval. It goes out once a reviewer approves it.", 6);
+        resetComposer();
     };
 
     const openPublishDialog = () => {
@@ -391,8 +417,9 @@ export default function CreatePostComponent() {
         setScheduledNotice(null);
         try {
             if (choice.mode === "schedule") {
-                await postsApi.createPost(buildPayload({ scheduledAt: choice.at.toISOString() }));
+                const created = await postsApi.createPost(buildPayload({ scheduledAt: choice.at.toISOString() }));
                 setPublishDialogOpen(false);
+                if (created.status === "pending_approval") return sentForApproval();
                 setScheduledNotice({ at: choice.at, accounts: selectedAccounts.length });
                 message.success(`Scheduled for ${choice.at.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}`);
                 resetComposer();
@@ -402,6 +429,7 @@ export default function CreatePostComponent() {
             // One request: the API creates the post and publishes it, returning each platform's outcome.
             const published = await postsApi.createPost(buildPayload({ publishNow: true }));
             setPublishDialogOpen(false);
+            if (published.status === "pending_approval") return sentForApproval();
             const outcome = toResult(published);
             setResult(outcome);
             const awaiting = outcome.targets.find((t) => t.share);
@@ -610,12 +638,12 @@ export default function CreatePostComponent() {
                             <div className="rounded-xl border border-dashed border-slate-300 p-5 text-center space-y-2">
                                 <FaFacebook className="w-7 h-7 mx-auto text-blue-600" />
                                 <p className="text-sm font-semibold text-slate-700">No connected accounts yet</p>
-                                <p className="text-xs text-slate-500">Connect your Facebook account to start posting.</p>
+                                <p className="text-xs text-slate-500">Connect a social account to start posting.</p>
                                 <Link
                                     href="/user/connected-accounts"
                                     className="btn inline-flex items-center gap-1.5 mt-1 px-4 py-2 rounded-xl bg-primary text-white text-xs font-semibold"
                                 >
-                                    Connect Facebook
+                                    Connect an account
                                 </Link>
                             </div>
                         ) : (
@@ -682,7 +710,7 @@ export default function CreatePostComponent() {
                         <div className="flex items-center justify-between">
                             <label htmlFor="post-content" className="text-sm font-semibold text-slate-700">Post Content</label>
                             <span className={`text-xs ${overLimit ? "text-rose-600 font-semibold" : "text-slate-400"}`}>
-                                {content.length.toLocaleString()} / {charLimit.toLocaleString()}
+                                {contentLength.toLocaleString()} / {charLimit.toLocaleString()}
                                 {limitingPlatform && selectedAccounts.length > 1 ? ` (${PLATFORM_LIMITS[limitingPlatform].label} limit)` : ""}
                             </span>
                         </div>
@@ -752,7 +780,7 @@ export default function CreatePostComponent() {
                                     type="url"
                                     value={linkUrl}
                                     onChange={(e) => setLinkUrl(e.target.value)}
-                                    placeholder="https://your-link.com (shown as a link preview on Facebook)"
+                                    placeholder="https://your-link.com (Instagram posts cannot include links)"
                                     className="flex-1 px-3 py-2 rounded-lg border border-slate-200 text-sm focus:outline-none focus:border-primary"
                                 />
                                 <button
@@ -799,6 +827,17 @@ export default function CreatePostComponent() {
                             <span className="text-[11px] text-slate-400">Photos & videos up to 100 MB · drag & drop supported</span>
                         </div>
                     </div>
+
+                    {selectedAccounts.filter((a) => PLATFORMS_WITH_OPTIONS.has(a.platform)).map((a) => (
+                        <PlatformOptions
+                            key={a._id}
+                            accountId={a._id}
+                            platform={a.platform}
+                            accountName={a.accountName}
+                            value={targetOptions[a._id] ?? {}}
+                            onChange={(value) => setTargetOptions((prev) => ({ ...prev, [a._id]: value }))}
+                        />
+                    ))}
 
                     {validationError && (selectedAccounts.length > 0 || content.length > 0 || media.length > 0) && (
                         <p className="text-xs text-amber-700 flex items-center gap-1.5">

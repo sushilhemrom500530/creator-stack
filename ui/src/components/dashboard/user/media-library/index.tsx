@@ -3,9 +3,10 @@
 import { useEffect, useRef, useState } from "react";
 import { Modal, Spin } from "antd";
 import { Download, FileText, FolderOpen, Image as ImageIcon, RefreshCw, Search, Trash2, UploadCloud, Video, Music2 } from "lucide-react";
-import { socialAccountsApi, uploadsApi, type UploadedMedia } from "@/lib/api";
-import { Input, Select } from "@/components/reuseable/form-controls";
+import { uploadsApi, type UploadedMedia } from "@/lib/api";
+import { Input } from "@/components/reuseable/form-controls";
 import WorkspaceContent from "../shared/workspace-content";
+import AccountScopePicker, { useAccountScope } from "../shared/account-scope";
 import { LIBRARY_ACCEPT, LIBRARY_MIME_TYPES, MAX_UPLOAD_BYTES } from "./file-rules";
 
 const control = "btn inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold dark:border-zinc-700";
@@ -20,9 +21,8 @@ type Gallery = Awaited<ReturnType<typeof uploadsApi.getGallery>>;
 type Summary = Awaited<ReturnType<typeof uploadsApi.getSummary>>;
 
 function Library({ workspaceId }: { workspaceId: string }) {
-    const [accountId, setAccountId] = useState("");
-    const [accounts, setAccounts] = useState<{ _id: string; accountName: string; platform: string }[]>([]);
-    const [accountError, setAccountError] = useState("");
+    const scope = useAccountScope(workspaceId);
+    const { accountId, platform, ready: accountsReady } = scope;
     const [tab, setTab] = useState("all");
     const [search, setSearch] = useState("");
     const [query, setQuery] = useState("");
@@ -40,17 +40,15 @@ function Library({ workspaceId }: { workspaceId: string }) {
     const [uploadErrors, setUploadErrors] = useState<string[]>([]);
     const input = useRef<HTMLInputElement>(null);
     const uploadController = useRef<AbortController | null>(null);
-    const key = `${workspaceId}:${accountId}:${tab}:${query}:${page}`;
-    const data = state?.key === key ? state.gallery : null;
-    const summary = state?.key === key ? state.summary : undefined;
+    const key = `${workspaceId}:${platform}:${accountId}:${tab}:${query}:${page}`;
+    const data = accountsReady && state?.key === key ? state.gallery : null;
+    const summary = accountsReady && state?.key === key ? state.summary : undefined;
 
-    useEffect(() => {
-        let active = true;
-        socialAccountsApi.getAccounts(workspaceId).then((rows) => {
-            if (active) { setAccounts(rows); setAccountError(""); }
-        }).catch((err) => { if (active) setAccountError(err instanceof Error ? err.message : "Could not load accounts."); });
-        return () => { active = false; };
-    }, [workspaceId, revision]);
+    const selectionKey = `${platform}:${accountId}`;
+    const [previousSelection, setPreviousSelection] = useState(selectionKey);
+    if (previousSelection !== selectionKey) {
+        setPreviousSelection(selectionKey); setPage(1); setPreview(null); setDeleting(null); setDeleteError(""); setNotice("");
+    }
 
     useEffect(() => {
         const timer = setTimeout(() => { setQuery(search.trim()); setPage(1); }, 300);
@@ -58,16 +56,17 @@ function Library({ workspaceId }: { workspaceId: string }) {
     }, [search]);
     useEffect(() => () => uploadController.current?.abort(), []);
     useEffect(() => {
+        if (!accountsReady) return;
         const controller = new AbortController();
         let pending = false;
         async function refresh() {
             if (pending || document.hidden) return;
             pending = true; setRefreshing(true);
             try {
-                const params = { workspaceId, accountId: accountId || undefined, resourceType: tab, search: query, page, limit: 24 };
+                const params = { workspaceId, accountId: accountId || undefined, platform: platform || undefined, resourceType: tab, search: query, page, limit: 24 };
                 const [gallery, summary] = await Promise.all([
                     uploadsApi.getGallery(params, controller.signal),
-                    uploadsApi.getSummary(workspaceId, controller.signal, accountId || undefined),
+                    uploadsApi.getSummary(workspaceId, controller.signal, accountId || undefined, platform || undefined),
                 ]);
                 if (!controller.signal.aborted) {
                     if (page > Math.max(1, gallery.meta.totalPages)) { setPage(Math.max(1, gallery.meta.totalPages)); return; }
@@ -81,7 +80,7 @@ function Library({ workspaceId }: { workspaceId: string }) {
         window.addEventListener("focus", refresh);
         document.addEventListener("visibilitychange", refresh);
         return () => { controller.abort(); clearInterval(timer); window.removeEventListener("focus", refresh); document.removeEventListener("visibilitychange", refresh); };
-    }, [workspaceId, accountId, tab, query, page, key, revision]);
+    }, [workspaceId, accountId, platform, tab, query, page, key, revision, accountsReady]);
 
     async function uploadFiles(files: File[]) {
         if (!files.length || uploadController.current) return;
@@ -97,7 +96,7 @@ function Library({ workspaceId }: { workspaceId: string }) {
                 }
                 setUpload({ name: file.name, progress: 0, index: index + 1, total: files.length });
                 try {
-                    await uploadsApi.uploadCloudinary(file, workspaceId, { signal: controller.signal, onProgress: (progress) => { if (!controller.signal.aborted) setUpload({ name: file.name, progress, index: index + 1, total: files.length }); } });
+                    await uploadsApi.upload(file, workspaceId, { signal: controller.signal, onProgress: (progress) => { if (!controller.signal.aborted) setUpload({ name: file.name, progress, index: index + 1, total: files.length }); } });
                     completed++;
                 } catch (err) { if (!controller.signal.aborted) errors.push(`${file.name}: ${err instanceof Error ? err.message : "Upload failed."}`); }
             }
@@ -126,18 +125,12 @@ function Library({ workspaceId }: { workspaceId: string }) {
     return <div className="space-y-6 p-4 text-slate-800 sm:p-6 dark:text-zinc-100">
         <header className="card flex flex-wrap items-center justify-between gap-5 p-6 dark:bg-[#1A1D21]">
             <div><p className="mb-2 text-xs font-semibold uppercase tracking-widest text-primary">Your content, organized</p><h1 className="text-2xl font-bold tracking-tight">Media library</h1><p className={`mt-2 text-sm ${muted}`}>Every file uploaded in this workspace, including your post attachments.</p></div>
-            <div className="flex gap-2"><button className={control} aria-label="Refresh media" disabled={refreshing} onClick={() => setRevision((r) => r + 1)}><RefreshCw size={16} className={refreshing ? "animate-spin" : ""} /></button><button className="btn inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50" disabled={!!upload} onClick={() => input.current?.click()}><UploadCloud size={18} /> Upload media</button><Input ref={input} type="file" multiple accept={LIBRARY_ACCEPT} aria-label="Upload media files" className="hidden" onChange={(e) => { void uploadFiles(Array.from(e.target.files || [])); e.target.value = ""; }} /></div>
+            <div className="flex gap-2"><button className={control} aria-label="Refresh media" disabled={refreshing} onClick={() => { scope.refresh(); setRevision((r) => r + 1); }}><RefreshCw size={16} className={refreshing ? "animate-spin" : ""} /></button><button className="btn inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50" disabled={!!upload} onClick={() => input.current?.click()}><UploadCloud size={18} /> Upload media</button><Input ref={input} type="file" multiple accept={LIBRARY_ACCEPT} aria-label="Upload media files" className="hidden" onChange={(e) => { void uploadFiles(Array.from(e.target.files || [])); e.target.value = ""; }} /></div>
         </header>
+        <AccountScopePicker scope={scope} />
         <div className="space-y-2">
-            <label className="flex flex-wrap items-center gap-3 text-sm font-medium">Connected account
-                <Select aria-label="Connected account" value={accountId} className={control} onChange={(e) => { setAccountId(e.target.value); setPage(1); setPreview(null); }}>
-                    <option value="">All workspace media</option>
-                    {accounts.map((account) => <option key={account._id} value={account._id}>{account.accountName} ({account.platform})</option>)}
-                </Select>
-            </label>
-            <p className={`text-sm ${muted}`}>{accountId ? "Showing files attached to this account's posts." : "All uploads are shared across this workspace."} New uploads appear under All workspace media until you attach them to a post. Deleting a file removes it for the entire workspace.</p>
-            {accountId && <button className={control} onClick={() => { setAccountId(""); setPage(1); }}>View all workspace media</button>}
-            {accountError && <p role="alert">{accountError} <button className="btn underline" onClick={() => setRevision((r) => r + 1)}>Retry accounts</button></p>}
+            <p className={`text-sm ${muted}`}>{accountId || platform ? `Showing workspace files attached to posts for ${scope.label}.` : "All uploads are shared across this workspace."} New uploads appear under All workspace media until attached to a post. Deleting a file removes it for the entire workspace.</p>
+            {(accountId || platform) && <button className={control} onClick={() => { scope.clear(); setPage(1); }}>View all workspace media</button>}
         </div>
         <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">{[
             { label: "All files", value: summary?.total, icon: FolderOpen, tab: "all" },
@@ -154,7 +147,7 @@ function Library({ workspaceId }: { workspaceId: string }) {
         </section>
         {error?.key === key && <div role="alert" className="rounded-xl bg-amber-500/10 p-4 text-sm text-amber-800 dark:text-amber-300">{error.message} <button className="btn underline" onClick={() => setRevision((r) => r + 1)}>Retry</button></div>}
         {!data && error?.key !== key && <div role="status" className="py-16 text-center"><Spin /><p className={`mt-3 text-sm ${muted}`}>Loading your media…</p></div>}
-        {data && !data.data.length && <div className="card space-y-3 p-12 text-center dark:bg-[#1A1D21]"><FolderOpen size={40} className="mx-auto text-primary" /><h2 className="text-xl font-semibold">{accountId || query || tab !== "all" ? "No matching files" : "Your library starts here"}</h2><p className={`text-sm ${muted}`}>{accountId || query || tab !== "all" ? "Try another account, name or media type, or view all workspace media." : "Upload images, videos, audio, documents or ZIP files. Files uploaded while creating posts appear here automatically."}</p>{(accountId || query || tab !== "all") && <button className={control} onClick={() => { setAccountId(""); setSearch(""); setTab("all"); setPage(1); }}>Clear filters</button>}</div>}
+        {data && !data.data.length && <div className="card space-y-3 p-12 text-center dark:bg-[#1A1D21]"><FolderOpen size={40} className="mx-auto text-primary" /><h2 className="text-xl font-semibold">{accountId || platform || query || tab !== "all" ? "No matching files" : "Your library starts here"}</h2><p className={`text-sm ${muted}`}>{accountId || platform || query || tab !== "all" ? "Try another account, name or media type, or view all workspace media." : "Upload images, videos, audio, documents or ZIP files. Files uploaded while creating posts appear here automatically."}</p>{(accountId || platform || query || tab !== "all") && <button className={control} onClick={() => { scope.clear(); setSearch(""); setTab("all"); setPage(1); }}>Clear filters</button>}</div>}
         {data && <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">{data.data.map((file) => <article key={file._id} className="card overflow-hidden dark:bg-[#1A1D21]">
             <button aria-label={`Preview ${file.originalName}`} onClick={() => setPreview(file)} className="btn relative flex aspect-[4/3] w-full items-center justify-center overflow-hidden bg-slate-100 dark:bg-zinc-800">
                 {kind(file) === "image" && safeUrl(file) ? <img src={file.thumbnailUrl || safeUrl(file)} alt={file.originalName} loading="lazy" className="h-full w-full object-cover" /> : kind(file) === "video" ? <Video size={42} className="text-primary" /> : kind(file) === "audio" ? <Music2 size={42} className="text-primary" /> : <FileText size={42} className="text-primary" />}

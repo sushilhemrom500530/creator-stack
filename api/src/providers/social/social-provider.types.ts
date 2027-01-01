@@ -78,6 +78,16 @@ export interface PublishResult {
   rawResponse?: Record<string, any>;
 }
 
+/** Choices a person has to make for one account before posting (boards, audiences). */
+export interface PublishOptions {
+  boards?: { id: string; name: string }[];
+  privacyLevels?: string[];
+  commentDisabled?: boolean;
+  duetDisabled?: boolean;
+  stitchDisabled?: boolean;
+  maxVideoSeconds?: number;
+}
+
 export interface AccountConnectedResult {
   /** Metadata to merge into the stored account (e.g. webhook subscription state). */
   metadata?: Record<string, any>;

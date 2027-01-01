@@ -1,6 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsDateString, IsEnum, IsInt, IsMongoId, IsNotEmpty, IsOptional, IsString, Min } from 'class-validator';
+import { IsDateString, IsEnum, IsInt, IsMongoId, IsNotEmpty, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
 import { PostStatus } from '../schemas/post.schema';
 import { SocialPlatform } from '../../social-accounts/schemas/social-account.schema';
 
@@ -48,6 +48,7 @@ export class PostFilterDto {
   @ApiPropertyOptional({ example: 'launch' })
   @IsString()
   @IsOptional()
+  @MaxLength(200)
   search?: string;
 
   @ApiPropertyOptional({ example: '2026-08-01T00:00:00.000Z' })
@@ -71,6 +72,7 @@ export class PostFilterDto {
   @Type(() => Number)
   @IsInt()
   @Min(1)
+  @Max(100)
   @IsOptional()
   limit?: number = 20;
 }

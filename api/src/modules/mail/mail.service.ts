@@ -1,6 +1,7 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as nodemailer from 'nodemailer';
+import { escapeHtml } from '../../common/utils/html.util';
 
 @Injectable()
 export class MailService implements OnModuleInit {
@@ -20,6 +21,8 @@ export class MailService implements OnModuleInit {
         host: "smtp.gmail.com",
         port: 587,
         secure: false,
+        // Never fall back to an unencrypted connection: it would show the password and the codes.
+        requireTLS: true,
         auth: {
           user: user,
           pass: pass,
@@ -42,9 +45,14 @@ export class MailService implements OnModuleInit {
     }
   }
 
+  /** Codes are as good as a password, so they only appear in the log on a developer's computer. */
+  private logCode(text: string) {
+    if (process.env.NODE_ENV === 'development') this.logger.log(text);
+  }
+
   async sendOtpEmail(toEmail: string, otp: string, userName?: string): Promise<boolean> {
     const user = (this.configService.get<string>('mail.email') || process.env.NODE_MAILER_EMAIL || '').trim();
-    const greeting = userName ? `Hello ${userName}` : 'Hello';
+    const greeting = userName ? `Hello ${escapeHtml(userName)}` : 'Hello';
 
     const htmlContent = `
       <div style="font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e5e7eb; border-radius: 12px; background-color: #ffffff;">
@@ -75,14 +83,13 @@ export class MailService implements OnModuleInit {
       }
     }
 
-    // Always log OTP to console as instant fallback
-    this.logger.log(`[DEV OTP LOG] Verification Code for ${toEmail}: [ ${otp} ] (Expires in 3 mins)`);
+    this.logCode(`[DEV OTP LOG] Verification Code for ${toEmail}: [ ${otp} ] (Expires in 3 mins)`);
     return false;
   }
 
   async sendPasswordResetOtpEmail(toEmail: string, otp: string, userName?: string): Promise<boolean> {
     const user = (this.configService.get<string>('mail.email') || process.env.NODE_MAILER_EMAIL || '').trim();
-    const greeting = userName ? `Hello ${userName}` : 'Hello';
+    const greeting = userName ? `Hello ${escapeHtml(userName)}` : 'Hello';
 
     const htmlContent = `
       <div style="font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e5e7eb; border-radius: 12px; background-color: #ffffff;">
@@ -113,8 +120,7 @@ export class MailService implements OnModuleInit {
       }
     }
 
-    // Always log OTP to console as instant fallback
-    this.logger.log(`[DEV FORGOT PASSWORD OTP LOG] Reset Code for ${toEmail}: [ ${otp} ] (Expires in 3 mins)`);
+    this.logCode(`[DEV FORGOT PASSWORD OTP LOG] Reset Code for ${toEmail}: [ ${otp} ] (Expires in 3 mins)`);
     return false;
   }
 

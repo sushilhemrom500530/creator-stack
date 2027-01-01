@@ -3,7 +3,7 @@
  *
  * Flow: the opener opens a centred popup synchronously on click (so popup blockers allow it),
  * fetches the authorization URL, then navigates the popup to the provider's compact consent
- * dialog. The API callback lands the popup on /oauth/complete, which reports the result back
+ * dialog. The API callback lands the popup on /oauth/complete, which finishes the connection and reports the result
  * via BroadcastChannel (works even when the provider's Cross-Origin-Opener-Policy severs
  * `window.opener`) plus postMessage as a fallback, then closes itself.
  */
@@ -36,6 +36,28 @@ export function connectedMessage(platformLabel: string, accountName?: string, co
         return `${who} is connected. You're ready to post.`;
     }
     return accountName ? `${accountName} is connected and ready to publish.` : `${platformLabel} connected — ready to publish.`;
+}
+
+const PLATFORM_LABELS: Record<string, string> = {
+    facebook: "Facebook", instagram: "Instagram", threads: "Threads", linkedin: "LinkedIn", x: "X",
+    youtube: "YouTube", tiktok: "TikTok", pinterest: "Pinterest", whatsapp: "WhatsApp",
+};
+/** Unknown names come from an edited address, so they are not repeated on screen. */
+export const platformName = (platform?: string) => (platform && Object.hasOwn(PLATFORM_LABELS, platform) ? PLATFORM_LABELS[platform] : "The platform");
+
+const RESULT_KEY = "creator-stack:oauth-result";
+
+/** Without a popup, the result waits in this tab for the Connected Accounts page. It is never read from the address. */
+export function rememberOAuthResult(result: OAuthResult) {
+    sessionStorage.setItem(RESULT_KEY, JSON.stringify(result));
+}
+export function takeOAuthResult(): OAuthResult | null {
+    const stored = sessionStorage.getItem(RESULT_KEY);
+    sessionStorage.removeItem(RESULT_KEY);
+    try {
+        const result: unknown = JSON.parse(stored || "null");
+        return isOAuthResult(result) ? result : null;
+    } catch { return null; }
 }
 
 export function isOAuthResult(value: unknown): value is OAuthResult {

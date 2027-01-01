@@ -12,6 +12,8 @@ import {
   FacebookConversationsResponse,
   FacebookConversation,
   FacebookMessagePage,
+  MessengerAttachmentType,
+  MessengerSenderAction,
   FACEBOOK_PAGE_WEBHOOK_FIELDS,
 } from './facebook.types';
 import { FacebookGraphError } from './facebook.errors';
@@ -229,11 +231,16 @@ export class FacebookClient {
     ].join(',');
 
     try {
-      return await this.graphRequest<FacebookInsightsResponse>('GET', `${pageId}/insights`, {
+      const [primary, likes] = await Promise.allSettled([this.graphRequest<FacebookInsightsResponse>('GET', `${pageId}/insights`, {
         accessToken: pageAccessToken,
         query: { metric: metrics, period: 'day', since, until },
         fallbackError: 'Failed to fetch Facebook Page insights',
-      });
+      }), this.graphRequest<FacebookInsightsResponse>('GET', `${pageId}/insights`, {
+        accessToken: pageAccessToken,
+        query: { metric: 'page_actions_post_reactions_like_total', period: 'day', since, until },
+        fallbackError: 'Post like reactions are unavailable for this Page',
+      })]);
+      return { data: [ ...(primary.status === 'fulfilled' ? primary.value.data : []), ...(likes.status === 'fulfilled' ? likes.value.data : []) ] };
     } catch (error: any) {
       this.logger.warn(`Failed to fetch Facebook Page insights: ${error.message}`);
       return { data: [] };
@@ -334,6 +341,40 @@ export class FacebookClient {
     });
   }
 
+  /** Sends one file (public HTTPS URL that Facebook downloads) from the Page. Messenger sends files and text separately. */
+  async sendMessengerAttachment(
+    pageId: string,
+    pageAccessToken: string,
+    recipientPsid: string,
+    attachment: { type: MessengerAttachmentType; url: string },
+  ): Promise<FacebookSendMessageResponse> {
+    return this.graphRequest<FacebookSendMessageResponse>('POST', `${pageId}/messages`, {
+      accessToken: pageAccessToken,
+      body: {
+        recipient: { id: recipientPsid },
+        messaging_type: 'RESPONSE',
+        message: { attachment: { type: attachment.type, payload: { url: attachment.url, is_reusable: false } } },
+      },
+      fallbackError: 'Failed to send the attachment.',
+      timeoutMs: 60_000, // Facebook downloads the file before answering
+    });
+  }
+
+  /** Shows "typing…" or "seen" to the person in Messenger. */
+  async sendMessengerAction(
+    pageId: string,
+    pageAccessToken: string,
+    recipientPsid: string,
+    action: MessengerSenderAction,
+  ): Promise<void> {
+    await this.graphRequest('POST', `${pageId}/messages`, {
+      accessToken: pageAccessToken,
+      body: { recipient: { id: recipientPsid }, sender_action: action },
+      fallbackError: 'Failed to update the Messenger conversation state.',
+      timeoutMs: 10_000,
+    });
+  }
+
   /**
    * Fetches the public profile of a Messenger user (PSID). Returns null if not permitted.
    */
@@ -350,8 +391,22 @@ export class FacebookClient {
     }
   }
 
+  /** Name and photo of someone who wrote to an Instagram account. Returns null if not permitted. */
+  async getInstagramUserProfile(igsid: string, pageAccessToken: string): Promise<FacebookUserProfile | null> {
+    try {
+      return await this.graphRequest<FacebookUserProfile>('GET', igsid, {
+        accessToken: pageAccessToken,
+        query: { fields: 'name,username,profile_pic' },
+        fallbackError: 'Failed to fetch Instagram user profile',
+        timeoutMs: 10_000,
+      });
+    } catch {
+      return null;
+    }
+  }
+
   /**
-   * Lists recent Messenger conversations of the Page, with their latest messages.
+   * Lists recent Messenger (or Instagram) conversations of the Page, with their latest messages.
    */
   async getPageConversations(
     pageId: string,
@@ -359,11 +414,12 @@ export class FacebookClient {
     limit = 25,
     messagesPerConversation = 20,
     after?: string,
+    platform: 'MESSENGER' | 'INSTAGRAM' = 'MESSENGER',
   ): Promise<FacebookConversationsResponse> {
     return this.graphRequest<FacebookConversationsResponse>('GET', `${pageId}/conversations`, {
       accessToken: pageAccessToken,
       query: {
-        platform: 'MESSENGER',
+        platform,
         after,
         limit,
         fields: `participants,updated_time,messages.limit(${messagesPerConversation}){${MESSAGE_FIELDS}}`,

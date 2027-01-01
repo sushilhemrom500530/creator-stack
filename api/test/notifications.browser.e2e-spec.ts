@@ -1,6 +1,6 @@
 import { mkdirSync } from 'fs';
 import { resolve } from 'path';
-import { chromium, expect as uiExpect, Browser, BrowserContext, Page } from '../../ui/node_modules/@playwright/test';
+import { chromium, expect as uiExpect, Browser, BrowserContext, Page } from '@playwright/test';
 import { createNotificationFixture, NotificationFixture } from './notifications.fixture';
 
 jest.setTimeout(120000);
@@ -36,6 +36,9 @@ describe('Notifications: browser against real test API and MongoDB', () => {
       localStorage.setItem('token', token);
       localStorage.setItem('home-theme', 'light');
     }, f.token);
+    // The dashboard opens only for a confirmed account; the isolated API has no account endpoints.
+    await context.addCookies([{ name: 'cs_role', value: 'user', url: frontend }]);
+    await context.route(/\/users\/me$/, route => route.fulfill({ json: { success: true, data: { _id: String(f.ownerId), name: 'Test person', email: 'person@example.test', roles: ['user'] } } }));
     page = await context.newPage();
     page.on('pageerror', error => clientErrors.push(error.message));
     // Redirect only notification API requests to the isolated real API. No response fixtures.

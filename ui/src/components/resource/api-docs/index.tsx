@@ -38,9 +38,9 @@ export default function ApiDocSection() {
                         </div>
                     </div>
 
-                    <button className={"btn " + (`api-docs-btn ${themeClass}`)}>
-                        Explore API Specs
-                    </button>
+                    <a href="mailto:support@creatorstack.io?subject=API%20access" className={"btn inline-block " + (`api-docs-btn ${themeClass}`)}>
+                        Request API Access
+                    </a>
                 </div>
 
                 {/* Code window mock */}

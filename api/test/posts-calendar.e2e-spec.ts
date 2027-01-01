@@ -83,6 +83,7 @@ describe('account-scoped calendar HTTP and MongoDB', () => {
   });
 
   it('deduplicates platform targets and uses their latest publication date', async () => {
+    await f.models.SocialAccount.updateOne({ _id: second }, { platform: 'facebook' });
     await seed([
       { accountId: f.accountId, platform: 'facebook', status: 'published', publishedAt: new Date('2026-11-03') },
       { accountId: second, platform: 'facebook', status: 'published', publishedAt: new Date('2026-11-04') },
@@ -90,6 +91,9 @@ describe('account-scoped calendar HTTP and MongoDB', () => {
     const result = await get({ platform: 'facebook' }).expect(200);
     expect(result.body.data.entries).toHaveLength(1);
     expect(result.body.data.entries[0]).toMatchObject({ status: 'published', calendarAt: '2026-11-04T00:00:00.000Z', platforms: ['facebook'] });
+    await f.models.SocialAccount.updateOne({ _id: second }, { isDeleted: true });
+    const disconnected = await get({ platform: 'facebook' }).expect(200);
+    expect(disconnected.body.data.entries[0]).toMatchObject({ calendarAt: '2026-11-03T00:00:00.000Z', accountIds: [f.accountId.toString()] });
   });
 
   it('validates filters and denies unauthorized, foreign and deleted accounts', async () => {

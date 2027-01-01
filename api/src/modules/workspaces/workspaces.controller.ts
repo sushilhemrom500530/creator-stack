@@ -37,6 +37,35 @@ export class WorkspacesController {
     return this.workspacesService.findAllForUser(userId);
   }
 
+  @Get('invites')
+  @ApiOperation({ summary: 'Invitations addressed to the current user' })
+  myInvites(@CurrentUser('userId') userId: string) {
+    return this.workspacesService.myInvites(userId);
+  }
+
+  @Post('invites/:inviteId/accept')
+  @HttpCode(HttpStatus.OK)
+  acceptInvite(@Param('inviteId') inviteId: string, @CurrentUser('userId') userId: string) {
+    return this.workspacesService.acceptInvite(userId, inviteId);
+  }
+
+  @Post('invites/:inviteId/decline')
+  @HttpCode(HttpStatus.OK)
+  declineInvite(@Param('inviteId') inviteId: string, @CurrentUser('userId') userId: string) {
+    return this.workspacesService.declineInvite(userId, inviteId);
+  }
+
+  @Get(':id/invites')
+  @ApiOperation({ summary: 'Pending invitations of a workspace' })
+  listInvites(@Param('id') id: string, @CurrentUser('userId') userId: string) {
+    return this.workspacesService.listInvites(id, userId);
+  }
+
+  @Delete(':id/invites/:inviteId')
+  cancelInvite(@Param('id') id: string, @Param('inviteId') inviteId: string, @CurrentUser('userId') userId: string) {
+    return this.workspacesService.cancelInvite(id, userId, inviteId);
+  }
+
   @Get(':id')
   @ApiOperation({ summary: 'Get workspace details by ID' })
   @ApiResponse({ status: HttpStatus.OK, description: 'Workspace details' })

@@ -6,6 +6,7 @@ import {
   IsDateString,
   IsEnum,
   IsNotEmpty,
+  IsObject,
   IsOptional,
   IsString,
   IsUrl,
@@ -14,6 +15,7 @@ import {
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { PostStatus } from '../schemas/post.schema';
+import { MaxJsonSize } from '../../../common/decorators/max-json-size.decorator';
 import { PostTargetDto } from './post-target.dto';
 
 export class CreatePostDto {
@@ -37,6 +39,7 @@ export class CreatePostDto {
 
   @ApiProperty({ type: [PostTargetDto] })
   @IsArray()
+  @ArrayMaxSize(50, { message: 'A post can go to up to 50 accounts.' })
   @ValidateNested({ each: true })
   @Type(() => PostTargetDto)
   targets: PostTargetDto[];
@@ -53,6 +56,9 @@ export class CreatePostDto {
 
   @ApiPropertyOptional({ example: ['launch', 'product', 'startup'] })
   @IsArray()
+  @ArrayMaxSize(50)
+  @IsString({ each: true })
+  @MaxLength(100, { each: true })
   @IsOptional()
   tags?: string[];
 
@@ -62,6 +68,8 @@ export class CreatePostDto {
   publishNow?: boolean;
 
   @ApiPropertyOptional()
+  @IsObject()
+  @MaxJsonSize(20_000)
   @IsOptional()
   metadata?: Record<string, any>;
 }

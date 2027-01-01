@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useTheme } from "@/providers/mode-theme";
 
 interface FeatureItem {
@@ -101,9 +102,9 @@ export default function FeaturesSection() {
                                     </li>
                                 ))}
                             </ul>
-                            <button className={"btn " + (`solutions-feature-cta is-${feature.colorVariant} ${themeClass}`)}>
+                            <Link href="/pricing" className={"btn " + (`solutions-feature-cta is-${feature.colorVariant} ${themeClass}`)}>
                                 {feature.ctaText} <span aria-hidden="true">&rarr;</span>
-                            </button>
+                            </Link>
                         </div>
 
                         {/* Image Container */}

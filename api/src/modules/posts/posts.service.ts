@@ -4,14 +4,16 @@ import {
   NotFoundException,
   ForbiddenException,
   BadRequestException,
+  ConflictException,
   Inject,
   forwardRef,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { Post, PostDocument, PostStatus, PostTargetStatus } from './schemas/post.schema';
-import { CalendarQueryDto, CreatePostDto, UpdatePostDto, PostFilterDto } from './dto';
+import { CalendarQueryDto, CreatePostDto, UpdatePostDto, PostFilterDto, PostTargetDto } from './dto';
 import { Workspace, WorkspaceDocument } from '../workspaces/schemas/workspace.schema';
+import { assertWorkspaceCapability, hasWorkspaceCapability, WorkspaceCapability } from '../workspaces/utils/workspace-access.util';
 import {
   SocialAccount,
   SocialAccountDocument,
@@ -19,11 +21,9 @@ import {
   SocialPlatform,
 } from '../social-accounts/schemas/social-account.schema';
 import { PublishingService } from '../publishing/publishing.service';
-import {
-  FACEBOOK_MAX_PHOTOS,
-  FACEBOOK_MAX_POST_LENGTH,
-  isFacebookVideoUrl,
-} from '../../providers/social/facebook/facebook.provider';
+import { NotificationsService } from '../notifications/notifications.service';
+import { Media, MediaDocument } from '../uploads/schemas/media.schema';
+import { platformProblem } from './platform-rules';
 
 /** A scheduled time must leave the scheduler (30s cycle) room to pick it up. */
 export const MIN_SCHEDULE_LEAD_MS = 60 * 1000;
@@ -47,6 +47,8 @@ export function parseScheduleTime(value: string | Date | undefined | null, now =
   return when;
 }
 
+const CHANGED_MEANWHILE = 'This post was changed at the same time. Reload it and try again.';
+
 function assertObjectId(value: string, label: string): void {
   if (!Types.ObjectId.isValid(value)) throw new BadRequestException(`Invalid ${label}.`);
 }
@@ -61,9 +63,132 @@ export class PostsService {
     @InjectModel(SocialAccount.name) private readonly socialAccountModel: Model<SocialAccountDocument>,
     @Inject(forwardRef(() => PublishingService))
     private readonly publishingService: PublishingService,
+    private readonly notifications: NotificationsService,
+    @InjectModel(Media.name) private readonly mediaModel: Model<MediaDocument>,
   ) {}
 
-  private async verifyWorkspaceAccess(workspaceId: string, userId: string): Promise<WorkspaceDocument> {
+  // ───────────────────────────── Approval ─────────────────────────────
+
+  private needsApproval(workspace: WorkspaceDocument, userId: string): boolean {
+    return workspace.settings?.requireApproval === true && !hasWorkspaceCapability(workspace, userId, 'approve');
+  }
+
+  private requestApproval(post: PostDocument, userId: string, publishNow: boolean) {
+    post.status = PostStatus.PENDING_APPROVAL;
+    post.approval = { state: 'pending', publishNow, requestedBy: new Types.ObjectId(userId), requestedAt: new Date() };
+  }
+
+  private approvedBy(userId: string, previous?: PostDocument['approval']): PostDocument['approval'] {
+    return { ...previous, state: 'approved', decidedBy: new Types.ObjectId(userId), decidedAt: new Date() };
+  }
+
+  /** Saves only if nobody else (another person, or the publisher) changed the post since it was read. */
+  private async saveUnchanged(post: PostDocument, version: Date): Promise<PostDocument> {
+    post.$where = { updatedAt: version };
+    try {
+      return await post.save();
+    } catch (error) {
+      if (error instanceof Error && error.name === 'DocumentNotFoundError') throw new ConflictException(CHANGED_MEANWHILE);
+      throw error;
+    } finally {
+      post.$where = undefined as never;
+    }
+  }
+
+  /** A notification problem must never undo or hide what happened to the post. */
+  private async notify(userIds: string[], post: PostDocument, title: string, message: string, type: 'info' | 'success' | 'warning') {
+    await Promise.all(userIds.map((userId) => this.notifications.sendNotification({
+      userId, workspaceId: post.workspaceId.toString(), title, message, type, category: 'publishing', eventType: 'approval',
+      platforms: [...new Set(post.targets.map((t) => t.platform))], link: `/user/posts/view/${post._id}`,
+    }).catch((error: Error) => this.logger.warn(`Approval notification failed: ${error.message}`))));
+  }
+
+  private async notifyReviewers(workspace: WorkspaceDocument, post: PostDocument, userId: string) {
+    const people = new Set([String(workspace.ownerId), ...workspace.members.map((m) => String(m.userId))]);
+    const reviewers = [...people].filter((id) => id !== userId && hasWorkspaceCapability(workspace, id, 'approve'));
+    await this.notify(reviewers, post, 'A post needs your approval', `"${post.baseContent.slice(0, 80)}" is waiting for review in ${workspace.name}.`, 'info');
+  }
+
+  /**
+   * Called before publishing by hand. Returns the version (`updatedAt`) that may go out now, or null when the
+   * post was sent to the reviewers. Publishing that exact version means a later edit cannot slip through.
+   * A post that was approved and not edited since may be published or retried freely.
+   */
+  async readyToPublish(id: string, userId: string): Promise<Date | null> {
+    const post = await this.findOne(id, userId, 'content');
+    if (post.status === PostStatus.ARCHIVED) throw new BadRequestException('This post is archived. Move it back to drafts first.');
+    const version: Date = post.get('updatedAt');
+    const workspace = await this.verifyWorkspaceAccess(post.workspaceId.toString(), userId, 'content');
+    if (!this.needsApproval(workspace, userId)) {
+      if (post.status === PostStatus.PENDING_APPROVAL) {
+        const approved = await this.postModel.findOneAndUpdate(
+          { _id: post._id, status: PostStatus.PENDING_APPROVAL, updatedAt: version },
+          { $set: { approval: this.approvedBy(userId, post.approval) } },
+          { returnDocument: 'after' },
+        );
+        if (!approved) throw new ConflictException(CHANGED_MEANWHILE);
+        return approved.get('updatedAt');
+      }
+      return version;
+    }
+    if (post.approval?.state === 'approved') return version;
+    if (post.status === PostStatus.PENDING_APPROVAL) throw new BadRequestException('This post is already waiting for approval.');
+    if ([PostStatus.PUBLISHING, PostStatus.PUBLISHED].includes(post.status)) return version; // The publisher explains why it cannot go out.
+    this.requestApproval(post, userId, true);
+    await this.saveUnchanged(post, version);
+    await this.notifyReviewers(workspace, post, userId);
+    return null;
+  }
+
+  /**
+   * `version` is the `updatedAt` the reviewer saw: a post edited in the meantime is not approved unseen.
+   */
+  private async decide(id: string, userId: string, version: string, update: (post: PostDocument) => Record<string, unknown>): Promise<PostDocument> {
+    const post = await this.findOne(id, userId, 'approve');
+    if (post.status !== PostStatus.PENDING_APPROVAL) throw new ConflictException('This post is no longer waiting for approval.');
+    const decided = await this.postModel.findOneAndUpdate(
+      { _id: post._id, status: PostStatus.PENDING_APPROVAL, updatedAt: new Date(version) },
+      { $set: update(post) },
+      { returnDocument: 'after' },
+    );
+    if (!decided) throw new ConflictException('This post was changed while you were reviewing it. Read the new version, then decide.');
+    return decided;
+  }
+
+  async approve(id: string, userId: string, version: string, publishNow = false): Promise<PostDocument> {
+    let now = false;
+    const post = await this.decide(id, userId, version, (pending) => {
+      now = publishNow || !!pending.approval?.publishNow || !pending.scheduledAt;
+      if (!now && pending.scheduledAt!.getTime() < Date.now()) {
+        throw new BadRequestException('The planned time has passed. Publish it now, or send it back for a new time.');
+      }
+      return { status: now ? PostStatus.PUBLISHING : PostStatus.SCHEDULED, approval: this.approvedBy(userId, pending.approval) };
+    });
+    const author = [post.userId.toString()].filter((author) => author !== userId);
+    await this.notify(author, post, 'Your post was approved', now ? 'It is being published now.' : 'It will be published at the planned time.', 'success');
+    return now ? this.publishOrFail(post) : post;
+  }
+
+  async reject(id: string, userId: string, version: string, note: string): Promise<PostDocument> {
+    const post = await this.decide(id, userId, version, (pending) => ({
+      status: PostStatus.DRAFT,
+      approval: { ...pending.approval, state: 'rejected', note, decidedBy: new Types.ObjectId(userId), decidedAt: new Date() },
+    }));
+    await this.notify([post.userId.toString()].filter((author) => author !== userId), post, 'Your post needs changes', note, 'warning');
+    return post;
+  }
+
+  /** Per-platform failures are recorded on the targets; anything unexpected must not leave the post stuck. */
+  private async publishOrFail(post: PostDocument): Promise<PostDocument> {
+    try {
+      return await this.publishingService.publishPost(post._id, { claimed: true });
+    } catch (err: any) {
+      this.logger.error(`Direct publishing failed for post [${post._id}]: ${err.message}`);
+      return this.markPublishFailed(post, 'Publishing could not be started. Please retry.');
+    }
+  }
+
+  private async verifyWorkspaceAccess(workspaceId: string, userId: string, capability: WorkspaceCapability = 'view'): Promise<WorkspaceDocument> {
     const userObjectId = new Types.ObjectId(userId);
     const workspace = await this.workspaceModel.findOne({
       _id: new Types.ObjectId(workspaceId),
@@ -74,6 +199,7 @@ export class PostsService {
     if (!workspace) {
       throw new ForbiddenException('Workspace access denied.');
     }
+    assertWorkspaceCapability(workspace, userId, capability);
     return workspace;
   }
 
@@ -97,8 +223,13 @@ export class PostsService {
       throw new NotFoundException('Connected account not found.');
     }
     const scoped = Boolean(dto.accountId || dto.platform);
+    const categoryAccounts = dto.platform && !dto.accountId
+      ? await this.socialAccountModel.find({ workspaceId: new Types.ObjectId(dto.workspaceId), platform: dto.platform, isDeleted: false }).select('_id').lean()
+      : null;
+    const categoryIds = categoryAccounts?.map((account) => account._id);
     const targetMatch = {
       ...(dto.accountId ? { accountId: new Types.ObjectId(dto.accountId) } : {}),
+      ...(categoryIds ? { accountId: { $in: categoryIds } } : {}),
       ...(dto.platform ? { platform: dto.platform } : {}),
     };
     const range = { $gte: start, $lt: end };
@@ -116,11 +247,12 @@ export class PostsService {
       ...(scoped ? [
         { $set: { targets: { $filter: { input: '$targets', as: 'target', cond: { $and: [
           ...(dto.accountId ? [{ $eq: ['$$target.accountId', new Types.ObjectId(dto.accountId)] }] : []),
+          ...(categoryIds ? [{ $in: ['$$target.accountId', categoryIds] }] : []),
           ...(dto.platform ? [{ $eq: ['$$target.platform', dto.platform] }] : []),
         ] } } } } },
         { $set: {
           status: { $switch: { branches: [
-            { case: { $in: ['$status', [PostStatus.DRAFT, PostStatus.ARCHIVED]] }, then: '$status' },
+            { case: { $in: ['$status', [PostStatus.DRAFT, PostStatus.PENDING_APPROVAL, PostStatus.ARCHIVED]] }, then: '$status' },
             { case: { $setEquals: ['$targets.status', [PostTargetStatus.PUBLISHED]] }, then: PostStatus.PUBLISHED },
             { case: { $in: [PostTargetStatus.PROCESSING, '$targets.status'] }, then: PostStatus.PUBLISHING },
             { case: { $in: [PostTargetStatus.PENDING, '$targets.status'] }, then: { $cond: [
@@ -160,46 +292,54 @@ export class PostsService {
     return { entries, nextCursor: more ? entries[entries.length - 1]._id.toString() : null };
   }
 
-  /**
-   * Validates platform specific constraints (character counts, required media).
-   */
-  private validatePlatformConstraints(dto: CreatePostDto) {
-    for (const target of dto.targets) {
-      const content = target.platformContent || dto.baseContent;
-      const media = target.mediaOverrides && target.mediaOverrides.length > 0 ? target.mediaOverrides : (dto.mediaUrls || []);
-
-      if (target.platform === SocialPlatform.X && content.length > 280) {
-        throw new BadRequestException(`Content for X (Twitter) exceeds maximum limit of 280 characters (${content.length} characters).`);
-      }
-
-      if (target.platform === SocialPlatform.THREADS && content.length > 500) {
-        throw new BadRequestException(`Content for Threads exceeds maximum limit of 500 characters (${content.length} characters).`);
-      }
-
-      if (target.platform === SocialPlatform.INSTAGRAM && media.length === 0) {
-        throw new BadRequestException('Instagram requires at least one image or video to create a post.');
-      }
-
-      if (target.platform === SocialPlatform.FACEBOOK) {
-        if (content.length > FACEBOOK_MAX_POST_LENGTH) {
-          throw new BadRequestException(`Content for Facebook exceeds maximum limit of ${FACEBOOK_MAX_POST_LENGTH} characters.`);
-        }
-        const videos = media.filter(isFacebookVideoUrl);
-        if (videos.length > 0 && media.length > 1) {
-          throw new BadRequestException('Facebook posts can contain either one video or up to 10 photos, not both.');
-        }
-        if (media.length > FACEBOOK_MAX_PHOTOS) {
-          throw new BadRequestException(`Facebook posts support up to ${FACEBOOK_MAX_PHOTOS} photos.`);
-        }
-      }
+  /** Platform rules apply once a post is meant to go out; a draft may still be incomplete. */
+  private assertPublishable(targets: PostTargetDto[], baseContent: string, mediaUrls: string[]) {
+    for (const target of targets) {
+      const problem = platformProblem(
+        target.platform,
+        target.platformContent || baseContent,
+        target.mediaOverrides?.length ? target.mediaOverrides : mediaUrls,
+        target.options,
+      );
+      if (problem) throw new BadRequestException(problem);
     }
+  }
+
+  /**
+   * Media must be files of this workspace's library. Any other address could show reviewers one picture and
+   * publish another. `known` are addresses the post already had.
+   */
+  private async assertLibraryMedia(workspaceId: Types.ObjectId, mediaUrls: string[] = [], targets: PostTargetDto[] = [], known: string[] = []) {
+    const wanted = new Set([...mediaUrls, ...targets.flatMap((t) => t.mediaOverrides || [])]);
+    known.forEach((url) => wanted.delete(url));
+    if (!wanted.size) return;
+    const urls = [...wanted];
+    const files = await this.mediaModel.find({ workspaceId, isDeleted: false, $or: [{ url: { $in: urls } }, { secureUrl: { $in: urls } }] }).select('url secureUrl').lean();
+    for (const file of files) { wanted.delete(file.url); wanted.delete(file.secureUrl); }
+    if (wanted.size) throw new BadRequestException('Media must come from your media library. Upload the file, then try again.');
+  }
+
+  /** Every selected account must be unique, belong to the workspace and be able to publish. */
+  private async assertTargetAccounts(workspaceId: Types.ObjectId, targets: PostTargetDto[]) {
+    if (!targets?.length) throw new BadRequestException('At least one target social account must be selected.');
+    targets.forEach((t) => assertObjectId(t.accountId, 'account'));
+    if (new Set(targets.map((t) => t.accountId)).size !== targets.length) {
+      throw new BadRequestException('Each account can only be selected once per post.');
+    }
+    const accounts = await this.socialAccountModel.find({
+      _id: { $in: targets.map((t) => new Types.ObjectId(t.accountId)) }, workspaceId, isDeleted: false,
+    });
+    if (accounts.length !== targets.length) {
+      throw new BadRequestException('One or more selected social accounts do not belong to this workspace or are deleted.');
+    }
+    this.validateTargetAccounts(targets, accounts);
   }
 
   /**
    * Ensures each target's platform matches the selected account and that the account can publish.
    */
-  private validateTargetAccounts(dto: CreatePostDto, accounts: SocialAccountDocument[]) {
-    for (const target of dto.targets) {
+  private validateTargetAccounts(targets: PostTargetDto[], accounts: SocialAccountDocument[]) {
+    for (const target of targets) {
       const account = accounts.find((a) => a._id.toString() === target.accountId);
       if (!account) continue;
 
@@ -222,34 +362,13 @@ export class PostsService {
    */
   async create(userId: string, dto: CreatePostDto): Promise<PostDocument> {
     assertObjectId(dto.workspaceId, 'workspace');
-    await this.verifyWorkspaceAccess(dto.workspaceId, userId);
+    const workspace = await this.verifyWorkspaceAccess(dto.workspaceId, userId, 'content');
 
-    if (!dto.targets || dto.targets.length === 0) {
-      throw new BadRequestException('At least one target social account must be selected.');
-    }
-    dto.targets.forEach((t) => assertObjectId(t.accountId, 'account'));
-    if (new Set(dto.targets.map((t) => t.accountId)).size !== dto.targets.length) {
-      throw new BadRequestException('Each account can only be selected once per post.');
-    }
     if (!dto.baseContent?.trim()) {
       throw new BadRequestException('Post text is required.');
     }
-
-    this.validatePlatformConstraints(dto);
-
-    // Verify that all target accounts belong to this workspace
-    const accountIds = dto.targets.map((t) => new Types.ObjectId(t.accountId));
-    const validAccounts = await this.socialAccountModel.find({
-      _id: { $in: accountIds },
-      workspaceId: new Types.ObjectId(dto.workspaceId),
-      isDeleted: false,
-    });
-
-    if (validAccounts.length !== accountIds.length) {
-      throw new BadRequestException('One or more selected social accounts do not belong to this workspace or are deleted.');
-    }
-
-    this.validateTargetAccounts(dto, validAccounts);
+    await this.assertTargetAccounts(new Types.ObjectId(dto.workspaceId), dto.targets);
+    await this.assertLibraryMedia(new Types.ObjectId(dto.workspaceId), dto.mediaUrls, dto.targets);
 
     // Determine Post Status: publish now, schedule, or draft (the default). Never ambiguous.
     if (dto.publishNow && dto.scheduledAt) {
@@ -267,6 +386,8 @@ export class PostsService {
     } else {
       throw new BadRequestException('New posts can only be drafts, scheduled, or published now.');
     }
+
+    if (status !== PostStatus.DRAFT) this.assertPublishable(dto.targets, dto.baseContent, dto.mediaUrls || []);
 
     const postTargets = dto.targets.map((t) => ({
       accountId: new Types.ObjectId(t.accountId),
@@ -290,18 +411,20 @@ export class PostsService {
       metadata: dto.metadata || {},
     });
 
+    const review = status !== PostStatus.DRAFT && this.needsApproval(workspace, userId);
+    if (review) this.requestApproval(post, userId, !!dto.publishNow);
+    else if (status !== PostStatus.DRAFT && workspace.settings?.requireApproval) post.approval = this.approvedBy(userId);
+
     const saved = await post.save();
-    this.logger.log(`Created post [${saved._id}] with status [${status}] in workspace ${dto.workspaceId}`);
+    this.logger.log(`Created post [${saved._id}] with status [${saved.status}] in workspace ${dto.workspaceId}`);
+    if (review) {
+      await this.notifyReviewers(workspace, saved, userId);
+      return saved;
+    }
 
     if (dto.publishNow) {
-      // Publish in the same request so the caller gets each platform's real outcome. Per-platform
-      // failures are recorded on the targets; anything unexpected must not leave the post stuck.
-      try {
-        return await this.publishingService.publishPost(saved._id);
-      } catch (err: any) {
-        this.logger.error(`Direct publishing failed for post [${saved._id}]: ${err.message}`);
-        return this.markPublishFailed(saved, 'Publishing could not be started. Please retry.');
-      }
+      // Publish in the same request so the caller gets each platform's real outcome.
+      return this.publishOrFail(saved);
     }
 
     return saved;
@@ -380,7 +503,7 @@ export class PostsService {
   /**
    * Retrieves single post details by ID.
    */
-  async findOne(id: string, userId: string): Promise<PostDocument> {
+  async findOne(id: string, userId: string, capability: WorkspaceCapability = 'view'): Promise<PostDocument> {
     assertObjectId(id, 'post id');
     const post = await this.postModel
       .findOne({ _id: new Types.ObjectId(id), isDeleted: false })
@@ -392,7 +515,7 @@ export class PostsService {
       throw new NotFoundException('Post not found.');
     }
 
-    await this.verifyWorkspaceAccess(post.workspaceId.toString(), userId);
+    await this.verifyWorkspaceAccess(post.workspaceId.toString(), userId, capability);
     return post;
   }
 
@@ -400,12 +523,22 @@ export class PostsService {
    * Updates an existing draft or scheduled post.
    */
   async update(id: string, userId: string, dto: UpdatePostDto): Promise<PostDocument> {
-    const post = await this.findOne(id, userId);
+    const post = await this.findOne(id, userId, 'content');
+    const version: Date = post.get('updatedAt');
 
     if (post.status === PostStatus.PUBLISHING || post.status === PostStatus.PUBLISHED) {
       throw new BadRequestException('Cannot edit a post that is currently publishing or already published.');
     }
 
+    // Publishing outcomes are recorded by the publisher, never set by hand.
+    if (dto.status && ![PostStatus.DRAFT, PostStatus.SCHEDULED, PostStatus.ARCHIVED].includes(dto.status)) {
+      throw new BadRequestException('A post can only be saved as a draft, scheduled or archived.');
+    }
+    const sentSomewhere = post.targets.some((t) => t.status === PostTargetStatus.PUBLISHED);
+    if (sentSomewhere && (dto.targets || dto.status || dto.scheduledAt)) {
+      throw new BadRequestException('Part of this post is already published, so its accounts and schedule cannot change. Retry the failed accounts instead.');
+    }
+    await this.assertLibraryMedia(post.workspaceId, dto.mediaUrls, dto.targets, [...post.mediaUrls, ...post.targets.flatMap((t) => t.mediaOverrides || [])]);
     if (dto.baseContent) post.baseContent = dto.baseContent;
     if (dto.mediaUrls) post.mediaUrls = dto.mediaUrls;
     if (dto.status) post.status = dto.status;
@@ -416,7 +549,8 @@ export class PostsService {
     if (dto.tags) post.tags = dto.tags;
     if (dto.metadata) post.metadata = { ...post.metadata, ...dto.metadata };
 
-    if (dto.targets && dto.targets.length > 0) {
+    if (dto.targets) {
+      await this.assertTargetAccounts(post.workspaceId, dto.targets);
       post.targets = dto.targets.map((t) => ({
         accountId: new Types.ObjectId(t.accountId),
         platform: t.platform,
@@ -428,14 +562,34 @@ export class PostsService {
       }));
     }
 
-    return post.save();
+    const workspace = await this.verifyWorkspaceAccess(post.workspaceId.toString(), userId, 'content');
+    const wasPending = post.approval?.state === 'pending';
+    if (this.needsApproval(workspace, userId)) {
+      if (post.status === PostStatus.SCHEDULED) this.requestApproval(post, userId, false);
+      else if (post.status === PostStatus.PENDING_APPROVAL) this.requestApproval(post, userId, !!post.approval?.publishNow && !dto.scheduledAt);
+      else if (post.approval?.state !== 'rejected') post.approval = null;
+    } else if (post.status === PostStatus.SCHEDULED) {
+      post.approval = workspace.settings?.requireApproval || wasPending ? this.approvedBy(userId, post.approval) : post.approval;
+    } else if (post.status === PostStatus.PENDING_APPROVAL) {
+      if (dto.scheduledAt && post.approval) post.approval = { ...post.approval, publishNow: false };
+    } else if (wasPending) {
+      post.approval = null;
+    }
+
+    if (post.status === PostStatus.SCHEDULED || post.status === PostStatus.PENDING_APPROVAL) {
+      this.assertPublishable(post.targets.map((t) => ({ accountId: String(t.accountId), platform: t.platform, platformContent: t.platformContent, mediaOverrides: t.mediaOverrides, options: t.options })), post.baseContent, post.mediaUrls);
+    }
+
+    const saved = await this.saveUnchanged(post, version);
+    if (saved.status === PostStatus.PENDING_APPROVAL && !wasPending) await this.notifyReviewers(workspace, saved, userId);
+    return saved;
   }
 
   /**
    * Soft-deletes a post.
    */
   async delete(id: string, userId: string): Promise<{ message: string }> {
-    const post = await this.findOne(id, userId);
+    const post = await this.findOne(id, userId, 'content');
     post.isDeleted = true;
     post.deletedAt = new Date();
     await post.save();
@@ -460,6 +614,7 @@ export class PostsService {
     return {
       total: counts.reduce((sum, row) => sum + row.count, 0),
       drafts: byStatus.get(PostStatus.DRAFT) ?? 0,
+      pendingApproval: byStatus.get(PostStatus.PENDING_APPROVAL) ?? 0,
       scheduled: byStatus.get(PostStatus.SCHEDULED) ?? 0,
       publishing: byStatus.get(PostStatus.PUBLISHING) ?? 0,
       published: byStatus.get(PostStatus.PUBLISHED) ?? 0,

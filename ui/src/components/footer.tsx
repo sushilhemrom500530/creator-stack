@@ -33,10 +33,15 @@ export default function Footer() {
                             Platform
                         </h4>
                         <ul className="flex flex-col gap-4 items-center md:items-start">
-                            {['Neural Scheduler', 'Omni-Channel Sync', 'Growth Analytics', 'API Solutions'].map((item) => (
-                                <li key={item}>
-                                    <Link href="#" className={`text-[13px] transition-colors ${isLight ? "text-slate-600 hover:text-violet-700" : "text-slate-400 hover:text-white"}`}>
-                                        {item}
+                            {[
+                                { name: 'Solutions', href: '/solutions' },
+                                { name: 'Pricing', href: '/pricing' },
+                                { name: 'Resources', href: '/resources' },
+                                { name: 'Blog', href: '/blogs' },
+                            ].map((item) => (
+                                <li key={item.name}>
+                                    <Link href={item.href} className={`text-[13px] transition-colors ${isLight ? "text-slate-600 hover:text-violet-700" : "text-slate-400 hover:text-white"}`}>
+                                        {item.name}
                                     </Link>
                                 </li>
                             ))}
@@ -51,9 +56,9 @@ export default function Footer() {
                         <ul className="flex flex-col gap-4 items-center md:items-start">
                             {[
                                 { name: 'About Us', href: '/about-us' },
-                                { name: 'Strategic Insights', href: '/solutions' },
-                                { name: 'Client Success', href: '#' },
-                                { name: 'Privacy Architecture', href: '/privacy-policy' },
+                                { name: 'Client Success', href: '/resources#case-studies' },
+                                { name: 'Privacy Policy', href: '/privacy-policy' },
+                                { name: 'Terms of Service', href: '/terms' },
                             ].map((item) => (
                                 <li key={item.name}>
                                     <Link href={item.href} className={`text-[13px] transition-colors ${isLight ? "text-slate-600 hover:text-violet-700" : "text-slate-400 hover:text-white"}`}>
@@ -70,11 +75,16 @@ export default function Footer() {
                             Contact
                         </h4>
                         <ul className="flex flex-col gap-4 items-center md:items-start">
-                            {['Support Desk', 'Partnerships', 'Media Kit', 'Enterprise Sales'].map((item) => (
-                                <li key={item}>
-                                    <Link href="#" className={`text-[13px] transition-colors ${isLight ? "text-slate-600 hover:text-violet-700" : "text-slate-400 hover:text-white"}`}>
-                                        {item}
-                                    </Link>
+                            {[
+                                { name: 'Support Desk', subject: 'Support' },
+                                { name: 'Partnerships', subject: 'Partnership' },
+                                { name: 'Media Kit', subject: 'Media kit' },
+                                { name: 'Enterprise Sales', subject: 'Enterprise sales' },
+                            ].map((item) => (
+                                <li key={item.name}>
+                                    <a href={`mailto:support@creatorstack.io?subject=${encodeURIComponent(item.subject)}`} className={`text-[13px] transition-colors ${isLight ? "text-slate-600 hover:text-violet-700" : "text-slate-400 hover:text-white"}`}>
+                                        {item.name}
+                                    </a>
                                 </li>
                             ))}
                         </ul>
@@ -85,18 +95,18 @@ export default function Footer() {
                 <div className={`flex flex-col md:flex-row justify-between items-center text-center md:text-left pt-8 border-t gap-4 ${isLight ? "border-slate-300" : "border-white/5"
                     }`}>
                     <p className={`text-[10px] font-bold tracking-widest uppercase ${isLight ? "text-slate-500" : "text-slate-500"}`}>
-                        © 2024 CREATOR STACK. ENGINEERING SOCIAL SUCCESS.
+                        © {new Date().getFullYear()} CREATOR STACK. ENGINEERING SOCIAL SUCCESS.
                     </p>
                     <div className="flex flex-wrap justify-center md:justify-start gap-4 sm:gap-8">
-                        <Link href="#" className={`text-[10px] font-bold tracking-widest uppercase transition-colors ${isLight ? "text-slate-600 hover:text-slate-900" : "text-slate-500 hover:text-slate-300"}`}>
-                            System Status
-                        </Link>
-                        <Link href="#" className={`text-[10px] font-bold tracking-widest uppercase transition-colors ${isLight ? "text-slate-600 hover:text-slate-900" : "text-slate-500 hover:text-slate-300"}`}>
-                            Privacy Architecture
-                        </Link>
-                        <Link href="#" className={`text-[10px] font-bold tracking-widest uppercase transition-colors ${isLight ? "text-slate-600 hover:text-slate-900" : "text-slate-500 hover:text-slate-300"}`}>
-                            Security Specs
-                        </Link>
+                        {[
+                            { name: 'Privacy', href: '/privacy-policy' },
+                            { name: 'Terms', href: '/terms' },
+                            { name: 'Security', href: '/privacy-policy#security-encryption' },
+                        ].map((item) => (
+                            <Link key={item.name} href={item.href} className={`text-[10px] font-bold tracking-widest uppercase transition-colors ${isLight ? "text-slate-600 hover:text-slate-900" : "text-slate-500 hover:text-slate-300"}`}>
+                                {item.name}
+                            </Link>
+                        ))}
                     </div>
                 </div>
             </div>

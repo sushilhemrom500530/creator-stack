@@ -15,6 +15,7 @@ import {
 } from '../../providers/social/facebook/facebook.provider';
 import { SocialProviderFactory } from '../../providers/social/social-provider.factory';
 import { SocialAccountContext, PublishPostInput } from '../../providers/social/social-provider.types';
+import { createLimiter } from '../../common/utils/limiter.util';
 import { NotificationsService } from '../notifications/notifications.service';
 
 /** Account states in which publishing cannot succeed until the user reconnects. */
@@ -24,8 +25,8 @@ const BLOCKED_ACCOUNT_STATUSES = new Set<string>([SocialAccountStatus.NEEDS_REAU
 export class PublishingService {
   private readonly logger = new Logger(PublishingService.name);
 
-  /** Posts currently being dispatched by this instance: prevents double-posting on concurrent triggers. */
-  private readonly inFlight = new Set<string>();
+  /** Providers hold photos and videos in memory while sending them on. */
+  private readonly withMediaMemory = createLimiter(4);
 
   constructor(
     @InjectModel(Post.name) private readonly postModel: Model<PostDocument>,
@@ -38,19 +39,32 @@ export class PublishingService {
    * Core multi-platform publishing engine.
    * Dispatches post across all targeted social networks in parallel with isolated error handling.
    * Targets that are already published are never re-sent (avoids duplicate posts on retries).
+   * `claimed`: the caller already moved the post to PUBLISHING itself. `version`: the `updatedAt` that was checked.
    */
-  async publishPost(postId: string | Types.ObjectId): Promise<PostDocument> {
-    const key = postId.toString();
-    if (this.inFlight.has(key)) {
-      throw new ConflictException('This post is already being published. Please wait a moment.');
-    }
-    this.inFlight.add(key);
+  async publishPost(postId: string | Types.ObjectId, { claimed = false, version }: { claimed?: boolean; version?: Date } = {}): Promise<PostDocument> {
+    if (!claimed) await this.claim(postId.toString(), version ? { updatedAt: version } : {});
+    return this.dispatchPost(postId.toString());
+  }
 
-    try {
-      return await this.dispatchPost(key);
-    } finally {
-      this.inFlight.delete(key);
-    }
+  /**
+   * Moves a post to PUBLISHING in one database step, so of several people, tabs or servers only one sends it.
+   * Returns the status it had before.
+   */
+  private async claim(postId: string, conditions: Record<string, unknown>): Promise<PostStatus> {
+    const _id = new Types.ObjectId(postId);
+    const before = await this.postModel.findOneAndUpdate(
+      { _id, isDeleted: false, status: { $nin: [PostStatus.PUBLISHING, PostStatus.PUBLISHED, PostStatus.ARCHIVED] }, ...conditions },
+      { $set: { status: PostStatus.PUBLISHING } },
+      { returnDocument: 'before' },
+    );
+    if (before) return before.status;
+
+    const post = await this.postModel.findOne({ _id, isDeleted: false }).select('status').lean();
+    if (!post) throw new NotFoundException('Post not found.');
+    if (post.status === PostStatus.PUBLISHED) throw new BadRequestException('This post has already been published.');
+    if (post.status === PostStatus.ARCHIVED) throw new BadRequestException('This post is archived. Move it back to drafts first.');
+    if (post.status === PostStatus.PUBLISHING) throw new ConflictException('This post is already being published. Please wait a moment.');
+    throw new ConflictException('This post was changed at the same time. Reload it and try again.');
   }
 
   private async dispatchPost(postId: string): Promise<PostDocument> {
@@ -62,14 +76,7 @@ export class PublishingService {
       throw new NotFoundException(`Post [${postId}] not found for publishing.`);
     }
 
-    if (post.status === PostStatus.PUBLISHED) {
-      throw new BadRequestException(`Post [${postId}] has already been published.`);
-    }
-
     const pendingTargets = post.targets.filter((t) => t.status !== PostTargetStatus.PUBLISHED);
-
-    post.status = PostStatus.PUBLISHING;
-    await post.save();
 
     this.logger.log(`Starting multi-platform publishing for post [${postId}] across ${pendingTargets.length} targets.`);
 
@@ -218,7 +225,8 @@ export class PublishingService {
 
       // 4. Dispatch to platform provider
       const provider = this.socialProviderFactory.getProvider(platform);
-      const result = await provider.publishPost(context, publishInput);
+      const send = () => provider.publishPost(context, publishInput);
+      const result = await (mediaUrls?.length ? this.withMediaMemory(send) : send());
 
       if (result.success) {
         target.status = PostTargetStatus.PUBLISHED;
@@ -235,7 +243,7 @@ export class PublishingService {
         this.logger.error(`Target [${platform}:${accountId}] failed: ${result.errorMessage}`);
 
         if (result.requiresReauth) {
-          await this.flagAccountForReauth(post, accountId, accountDoc, target.errorMessage);
+          await this.flagAccountForReauth(accountId, target.errorMessage);
         }
       }
     } catch (error: any) {
@@ -247,23 +255,9 @@ export class PublishingService {
     }
   }
 
-  private async flagAccountForReauth(post: PostDocument, accountId: string, accountDoc: any, reason: string) {
+  private async flagAccountForReauth(accountId: string, reason: string) {
     try {
       await this.socialAccountsService.markNeedsReauth(accountId, reason);
-      // Facebook connection alerts are emitted centrally for publishing, inbox and insights.
-      if (accountDoc.platform === SocialPlatform.FACEBOOK) return;
-      await this.notificationsService.sendNotification({
-        userId: post.userId.toString(),
-        workspaceId: post.workspaceId.toString(),
-        title: `Reconnect your ${accountDoc.platform} account`,
-        message: `"${accountDoc.accountName}" was disconnected by ${accountDoc.platform}. Reconnect it to keep publishing. ${reason}`,
-        type: 'error',
-        category: 'token_expiry',
-        platforms: [accountDoc.platform],
-        accountName: accountDoc.accountName,
-        eventType: 'reconnect_required',
-        link: '/user/connected-accounts',
-      });
     } catch (err: any) {
       this.logger.warn(`Failed to flag account ${accountId} for re-authentication: ${err.message}`);
     }
@@ -272,37 +266,32 @@ export class PublishingService {
   /**
    * Retries publishing for a specific failed target on a post.
    */
-  async retryTarget(postId: string, accountId: string, userId: string): Promise<PostDocument> {
-    const key = postId.toString();
-    if (this.inFlight.has(key)) {
-      throw new ConflictException('This post is already being published. Please wait a moment.');
-    }
-    this.inFlight.add(key);
+  async retryTarget(postId: string, accountId: string, userId: string, version?: Date): Promise<PostDocument> {
+    const find = () => this.postModel.findOne({ _id: new Types.ObjectId(postId), isDeleted: false }).populate('targets.accountId');
+    const targetOf = (post: PostDocument) => post.targets.find((t: any) => (t.accountId?._id || t.accountId)?.toString() === accountId);
 
-    try {
-      const post = await this.postModel
-        .findOne({ _id: new Types.ObjectId(postId), isDeleted: false })
-        .populate('targets.accountId');
+    const current = await find();
+    if (!current) throw new NotFoundException('Post not found.');
+    const wanted = targetOf(current);
+    if (!wanted) throw new NotFoundException('Target account not found on this post.');
+    if (wanted.status === PostTargetStatus.PUBLISHED) throw new BadRequestException('This platform has already been published successfully.');
 
-      if (!post) throw new NotFoundException('Post not found.');
+    const previous = await this.claim(postId, {
+      ...(version ? { updatedAt: version } : {}),
+      targets: { $elemMatch: { accountId: new Types.ObjectId(accountId), status: { $ne: PostTargetStatus.PUBLISHED } } },
+    });
+    const post = (await find())!;
+    const target = targetOf(post)!;
 
-      const target = post.targets.find((t: any) => (t.accountId._id || t.accountId).toString() === accountId);
-      if (!target) throw new NotFoundException('Target account not found on this post.');
+    this.logger.log(`Retrying target [${target.platform}:${accountId}] for post [${postId}] by user [${userId}]`);
+    await this.publishToTarget(post, target);
 
-      if (target.status === PostTargetStatus.PUBLISHED) {
-        throw new BadRequestException('This platform has already been published successfully.');
-      }
-
-      this.logger.log(`Retrying target [${target.platform}:${accountId}] for post [${postId}] by user [${userId}]`);
-      await this.publishToTarget(post, target);
-
-      this.applyAggregateStatus(post);
-      const saved = await post.save();
-      await this.notifyOutcome(saved);
-      return saved;
-    } finally {
-      this.inFlight.delete(key);
-    }
+    this.applyAggregateStatus(post);
+    // Other accounts have not been tried yet: the post goes back to where it was.
+    if (post.status === PostStatus.PUBLISHING) post.status = previous;
+    const saved = await post.save();
+    await this.notifyOutcome(saved);
+    return saved;
   }
 
   /**
@@ -316,6 +305,7 @@ export class PublishingService {
     const target = post.targets.find((t: any) => t.accountId.toString() === accountId);
     if (!target) throw new NotFoundException('Target account not found on this post.');
     if (target.status === PostTargetStatus.PUBLISHED) return post;
+    if (post.status === PostStatus.PUBLISHING) throw new ConflictException('This post is being published. Please wait a moment.');
     if (target.status !== PostTargetStatus.AWAITING_SHARE) {
       throw new BadRequestException('Only posts waiting to be shared can be marked as shared.');
     }

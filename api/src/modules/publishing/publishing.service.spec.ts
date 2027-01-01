@@ -44,12 +44,19 @@ describe('PublishingService (Facebook publishing)', () => {
   });
 
   const mockFind = (doc: any) => {
-    postModel.findOne.mockReturnValue({ populate: jest.fn().mockResolvedValue(doc) });
+    postModel.findOne.mockReturnValue({ populate: jest.fn().mockResolvedValue(doc), select: () => ({ lean: async () => doc }) });
+    // Like the database: only one caller can move a post to PUBLISHING.
+    postModel.findOneAndUpdate.mockImplementation(async (filter: any) => {
+      if (filter.status.$nin.includes(doc.status)) return null;
+      const before = { status: doc.status };
+      doc.status = PostStatus.PUBLISHING;
+      return before;
+    });
   };
 
   beforeEach(() => {
     post = makePost();
-    postModel = { findOne: jest.fn() };
+    postModel = { findOne: jest.fn(), findOneAndUpdate: jest.fn() };
     mockFind(post);
     provider = {
       publishPost: jest.fn().mockResolvedValue({
@@ -137,6 +144,22 @@ describe('PublishingService (Facebook publishing)', () => {
     await new Promise((r) => setImmediate(r));
     release();
     await first;
+  });
+
+  it('never publishes an archived post, and says why', async () => {
+    post.status = PostStatus.ARCHIVED;
+    await expect(service.publishPost(postId)).rejects.toThrow(/archived/);
+    post.targets[0].status = PostTargetStatus.FAILED;
+    await expect(service.retryTarget(postId.toString(), accountId.toString(), 'user')).rejects.toThrow(/archived/);
+    expect(provider.publishPost).not.toHaveBeenCalled();
+  });
+
+  it('puts the post back where it was when other accounts are still untried after a retry', async () => {
+    post.status = PostStatus.FAILED;
+    post.targets.push({ ...post.targets[0], accountId: { ...post.targets[0].accountId, _id: new Types.ObjectId() } });
+    const saved = await service.retryTarget(postId.toString(), accountId.toString(), 'user');
+    expect(saved.targets.map((t: any) => t.status)).toEqual([PostTargetStatus.PUBLISHED, PostTargetStatus.PENDING]);
+    expect(saved.status).toBe(PostStatus.FAILED);
   });
 
   it('retryTarget refuses to republish an already-published target', async () => {

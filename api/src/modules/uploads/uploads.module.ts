@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 import { UploadsService } from './uploads.service';
 import { UploadsController } from './uploads.controller';
+import { UploadSlotsInterceptor } from './upload-slots.interceptor';
 import { Media, MediaSchema } from './schemas/media.schema';
 import { Workspace, WorkspaceSchema } from '../workspaces/schemas/workspace.schema';
 import { CloudinaryStorageProvider } from './storage/cloudinary.storage';
@@ -19,7 +20,7 @@ import { SocialAccount, SocialAccountSchema } from '../social-accounts/schemas/s
     ]),
   ],
   controllers: [UploadsController],
-  providers: [UploadsService, CloudinaryStorageProvider, S3StorageProvider],
+  providers: [UploadSlotsInterceptor, UploadsService, CloudinaryStorageProvider, S3StorageProvider],
   exports: [UploadsService, CloudinaryStorageProvider, S3StorageProvider],
 })
 export class UploadsModule {}

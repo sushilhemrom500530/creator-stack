@@ -7,6 +7,8 @@ import {
   ThreadsInsightsResponse,
 } from './threads.types';
 
+import { CountryCount, readCountries } from '../shared/demographics';
+
 @Injectable()
 export class ThreadsClient {
   private readonly logger = new Logger(ThreadsClient.name);
@@ -19,7 +21,7 @@ export class ThreadsClient {
     const fields = 'id,username,name,threads_profile_picture_url,threads_biography';
     const url = `${this.baseUrl}/me?fields=${fields}&access_token=${accessToken}`;
 
-    const response = await fetch(url, { method: 'GET' });
+    const response = await fetch(url, { method: 'GET', signal: AbortSignal.timeout(30_000) });
     const data = await response.json();
 
     if (!response.ok || data.error) {
@@ -30,93 +32,33 @@ export class ThreadsClient {
     return data as ThreadsUser;
   }
 
-  /**
-   * Step 1 (Text / Link): Create a Text Threads Media Container.
-   */
-  async createTextContainer(
-    threadsUserId: string,
-    accessToken: string,
-    text: string,
-    linkAttachment?: string,
-  ): Promise<ThreadsContainerResponse> {
-    const url = `${this.baseUrl}/${threadsUserId}/threads`;
-    const params = new URLSearchParams({
-      media_type: 'TEXT',
-      text,
-      access_token: accessToken,
+  /** Step 1: prepares a text, photo, video, carousel item, carousel or reply. */
+  async createContainer(threadsUserId: string, accessToken: string, fields: Record<string, string>): Promise<ThreadsContainerResponse> {
+    const response = await fetch(`${this.baseUrl}/${threadsUserId}/threads`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ ...fields, access_token: accessToken }).toString(),
+      signal: AbortSignal.timeout(60_000),
     });
-
-    if (linkAttachment) {
-      params.append('link_attachment', linkAttachment);
-    }
-
-    const response = await fetch(`${url}?${params.toString()}`, { method: 'POST' });
     const data = await response.json();
 
     if (!response.ok || data.error) {
-      this.logger.error(`Threads Text Container creation failed: ${JSON.stringify(data.error || data)}`);
-      throw new BadRequestException(data.error?.message || 'Failed to create Threads text container.');
+      this.logger.error(`Threads container creation failed: ${JSON.stringify(data.error || data)}`);
+      throw new BadRequestException(data.error?.error_user_msg || data.error?.message || 'Threads could not prepare this post.');
     }
-
     return data as ThreadsContainerResponse;
   }
 
-  /**
-   * Step 1 (Image): Create an Image Threads Media Container.
-   */
-  async createImageContainer(
-    threadsUserId: string,
-    accessToken: string,
-    imageUrl: string,
-    text?: string,
-  ): Promise<ThreadsContainerResponse> {
-    const url = `${this.baseUrl}/${threadsUserId}/threads`;
-    const params = new URLSearchParams({
-      media_type: 'IMAGE',
-      image_url: imageUrl,
-      access_token: accessToken,
-    });
-
-    if (text) params.append('text', text);
-
-    const response = await fetch(`${url}?${params.toString()}`, { method: 'POST' });
-    const data = await response.json();
-
-    if (!response.ok || data.error) {
-      this.logger.error(`Threads Image Container creation failed: ${JSON.stringify(data.error || data)}`);
-      throw new BadRequestException(data.error?.message || 'Failed to create Threads image container.');
+  /** Public address of a published post. Best effort: the post is already live when this is asked. */
+  async getPermalink(mediaId: string, accessToken: string): Promise<string | undefined> {
+    try {
+      const params = new URLSearchParams({ fields: 'permalink', access_token: accessToken });
+      const response = await fetch(`${this.baseUrl}/${mediaId}?${params}`, { signal: AbortSignal.timeout(10_000) });
+      const data = await response.json();
+      return response.ok && typeof data.permalink === 'string' ? data.permalink : undefined;
+    } catch {
+      return undefined;
     }
-
-    return data as ThreadsContainerResponse;
-  }
-
-  /**
-   * Step 1 (Video): Create a Video Threads Media Container.
-   */
-  async createVideoContainer(
-    threadsUserId: string,
-    accessToken: string,
-    videoUrl: string,
-    text?: string,
-  ): Promise<ThreadsContainerResponse> {
-    const url = `${this.baseUrl}/${threadsUserId}/threads`;
-    const params = new URLSearchParams({
-      media_type: 'VIDEO',
-      video_url: videoUrl,
-      access_token: accessToken,
-    });
-
-    if (text) params.append('text', text);
-
-    const response = await fetch(`${url}?${params.toString()}`, { method: 'POST' });
-    const data = await response.json();
-
-    if (!response.ok || data.error) {
-      this.logger.error(`Threads Video Container creation failed: ${JSON.stringify(data.error || data)}`);
-      throw new BadRequestException(data.error?.message || 'Failed to create Threads video container.');
-    }
-
-    return data as ThreadsContainerResponse;
   }
 
   /**
@@ -125,13 +67,13 @@ export class ThreadsClient {
   async pollContainerStatus(
     containerId: string,
     accessToken: string,
-    maxAttempts = 10,
+    maxAttempts = 40,
     delayMs = 3000,
   ): Promise<boolean> {
     const url = `${this.baseUrl}/${containerId}?fields=id,status,error_message&access_token=${accessToken}`;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      const response = await fetch(url, { method: 'GET' });
+      const response = await fetch(url, { method: 'GET', signal: AbortSignal.timeout(30_000) });
       const data: ThreadsContainerStatus = await response.json();
 
       if ((data as any).error) {
@@ -166,7 +108,7 @@ export class ThreadsClient {
       access_token: accessToken,
     });
 
-    const response = await fetch(`${url}?${params.toString()}`, { method: 'POST' });
+    const response = await fetch(`${url}?${params.toString()}`, { method: 'POST', signal: AbortSignal.timeout(30_000) });
     const data = await response.json();
 
     if (!response.ok || data.error) {
@@ -180,6 +122,33 @@ export class ThreadsClient {
   /**
    * Fetches Threads Account Insights & Metrics.
    */
+  async getFollowerCount(threadsUserId: string, accessToken: string): Promise<number | null> {
+    const url = new URL(`${this.baseUrl}/${threadsUserId}/threads_insights`);
+    url.searchParams.set('metric', 'followers_count');
+    url.searchParams.set('access_token', accessToken);
+    const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+    const data = await response.json();
+    if (!response.ok || data.error) return null;
+    const row = data.data?.find((metric: { name: string }) => metric.name === 'followers_count');
+    // Followers are a current total, never the sum of daily samples.
+    const value = row?.total_value?.value ?? row?.values?.at(-1)?.value;
+    return typeof value === 'number' && Number.isFinite(value) ? value : null;
+  }
+
+  /** Likes, replies, reposts, quotes and shares together; null when Threads returns no likes. */
+  async getMediaEngagement(mediaId: string, accessToken: string): Promise<number | null> {
+    const url = `${this.baseUrl}/${mediaId}/insights?metric=likes,replies,reposts,quotes,shares&access_token=${encodeURIComponent(accessToken)}`;
+    const body = await (await fetch(url, { signal: AbortSignal.timeout(30_000) })).json();
+    const rows: Array<{ name: string; values?: Array<{ value: number }> }> = Array.isArray(body.data) ? body.data : [];
+    if (!rows.some((row) => row.name === 'likes' && typeof row.values?.[0]?.value === 'number')) return null;
+    return rows.reduce((sum, row) => sum + (row.values?.[0]?.value || 0), 0);
+  }
+
+  async getFollowerCountries(threadsUserId: string, accessToken: string): Promise<CountryCount[]> {
+    const url = `${this.baseUrl}/${threadsUserId}/threads_insights?metric=follower_demographics&breakdown=country&access_token=${encodeURIComponent(accessToken)}`;
+    return readCountries(await (await fetch(url, { signal: AbortSignal.timeout(30_000) })).json());
+  }
+
   async getUserInsights(
     threadsUserId: string,
     accessToken: string,

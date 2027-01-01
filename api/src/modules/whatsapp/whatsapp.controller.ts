@@ -1,132 +1,63 @@
-import {
-  Controller,
-  Get,
-  Post,
-  Body,
-  Query,
-  UseGuards,
-  HttpCode,
-  HttpStatus,
-  Headers,
-  Req,
-} from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
-import { WhatsAppService } from './whatsapp.service';
-import { SendTextMessageDto, SendMediaMessageDto, SendTemplateMessageDto } from './dto';
+import { Body, Controller, Get, Headers, HttpCode, HttpStatus, Param, Post, Query, Req, Res, ServiceUnavailableException, UseGuards } from '@nestjs/common';
+import type { RawBodyRequest } from '@nestjs/common';
+import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { SkipThrottle } from '@nestjs/throttler';
+import type { Request, Response } from 'express';
 import { CurrentUser } from '../../common/decorators';
-import { JwtAuthGuard } from '../auth/guards';
 import { Public } from '../../common/decorators/public.decorator';
+import { JwtAuthGuard } from '../auth/guards';
+import { ConnectWhatsAppDto, SendTemplateDto } from './dto';
+import { WhatsAppService } from './whatsapp.service';
 import type { WhatsAppWebhookPayload } from './whatsapp.types';
 
-@ApiTags('WhatsApp Messaging')
+/** Conversations themselves live in the inbox; this covers what only WhatsApp has. */
+@ApiTags('WhatsApp')
 @Controller('whatsapp')
 export class WhatsAppController {
   constructor(private readonly whatsappService: WhatsAppService) {}
 
-  /**
-   * Send WhatsApp text message
-   */
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard)
-  @Post('send-text')
-  @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Send a direct WhatsApp text message' })
-  @ApiResponse({ status: HttpStatus.OK, description: 'Message dispatched successfully' })
-  sendText(
-    @CurrentUser('userId') userId: string,
-    @Body() dto: SendTextMessageDto,
-  ) {
-    return this.whatsappService.sendText(userId, dto);
+  @Post('connect')
+  @ApiOperation({ summary: 'Connect a WhatsApp Business number to a workspace' })
+  connect(@CurrentUser('userId') userId: string, @Body() dto: ConnectWhatsAppDto) {
+    return this.whatsappService.connect(userId, dto);
   }
 
-  /**
-   * Send WhatsApp media message
-   */
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard)
-  @Post('send-media')
-  @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Send a WhatsApp media message (image, video, document, audio)' })
-  @ApiResponse({ status: HttpStatus.OK, description: 'Media message dispatched successfully' })
-  sendMedia(
-    @CurrentUser('userId') userId: string,
-    @Body() dto: SendMediaMessageDto,
-  ) {
-    return this.whatsappService.sendMedia(userId, dto);
+  @Get('accounts/:accountId/templates')
+  @ApiOperation({ summary: 'List approved message templates of a connected number' })
+  getTemplates(@Param('accountId') accountId: string, @CurrentUser('userId') userId: string) {
+    return this.whatsappService.getTemplates(accountId, userId);
   }
 
-  /**
-   * Send WhatsApp approved template message
-   */
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard)
-  @Post('send-template')
-  @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Send a pre-approved WhatsApp Business Message Template' })
-  @ApiResponse({ status: HttpStatus.OK, description: 'Template message dispatched successfully' })
-  sendTemplate(
-    @CurrentUser('userId') userId: string,
-    @Body() dto: SendTemplateMessageDto,
-  ) {
-    return this.whatsappService.sendTemplate(userId, dto);
+  @Post('accounts/:accountId/template-messages')
+  @ApiOperation({ summary: 'Send an approved template to a conversation or a new phone number' })
+  sendTemplate(@Param('accountId') accountId: string, @CurrentUser('userId') userId: string, @Body() dto: SendTemplateDto) {
+    return this.whatsappService.sendTemplate(accountId, userId, dto);
   }
 
-  /**
-   * List approved message templates
-   */
-  @ApiBearerAuth()
-  @UseGuards(JwtAuthGuard)
-  @Get('templates')
-  @ApiOperation({ summary: 'Get approved WhatsApp message templates for the workspace' })
-  @ApiQuery({ name: 'workspaceId', required: true })
-  getTemplates(
-    @Query('workspaceId') workspaceId: string,
-    @CurrentUser('userId') userId: string,
-  ) {
-    return this.whatsappService.getTemplates(workspaceId, userId);
-  }
-
-  /**
-   * List registered WABA phone numbers
-   */
-  @ApiBearerAuth()
-  @UseGuards(JwtAuthGuard)
-  @Get('phone-numbers')
-  @ApiOperation({ summary: 'Get registered WhatsApp Business phone numbers' })
-  @ApiQuery({ name: 'workspaceId', required: true })
-  getPhoneNumbers(
-    @Query('workspaceId') workspaceId: string,
-    @CurrentUser('userId') userId: string,
-  ) {
-    return this.whatsappService.getPhoneNumbers(workspaceId, userId);
-  }
-
-  /**
-   * Meta Webhook Verification Handshake
-   */
+  /** Meta compares the answer byte for byte, so it must be the bare challenge. */
   @Public()
   @Get('webhook')
-  @ApiOperation({ summary: 'Meta WhatsApp webhook verification challenge handler' })
-  verifyWebhook(
-    @Query('hub.mode') mode: string,
-    @Query('hub.verify_token') token: string,
-    @Query('hub.challenge') challenge: string,
-  ) {
-    return this.whatsappService.verifyWebhookChallenge(mode, token, challenge);
+  @ApiOperation({ summary: 'Meta webhook verification' })
+  verifyWebhook(@Query('hub.mode') mode: string, @Query('hub.verify_token') token: string, @Query('hub.challenge') challenge: string, @Res() res: Response) {
+    return res.status(HttpStatus.OK).type('text/plain').send(this.whatsappService.verifyWebhookChallenge(mode, token, challenge));
   }
 
-  /**
-   * Meta Webhook Event Receiver
-   */
   @Public()
+  @SkipThrottle()
   @Post('webhook')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Meta WhatsApp webhook delivery receipts & incoming messages listener' })
-  async handleWebhook(
-    @Body() payload: WhatsAppWebhookPayload,
-    @Headers('x-hub-signature-256') signature?: string,
-  ) {
-    await this.whatsappService.processWebhookEvent(payload);
+  @ApiOperation({ summary: 'Receives messages and delivery reports from Meta' })
+  async handleWebhook(@Body() payload: WhatsAppWebhookPayload, @Req() req: RawBodyRequest<Request>, @Headers('x-hub-signature-256') signature?: string) {
+    this.whatsappService.assertWebhookSignature(req.rawBody, signature);
+    const { failures } = await this.whatsappService.processWebhookEvent(payload);
+    // Meta retries failures. Stored events are idempotent, so never acknowledge lost writes.
+    if (failures) throw new ServiceUnavailableException('Some events could not be saved.');
     return { status: 'EVENT_RECEIVED' };
   }
 }

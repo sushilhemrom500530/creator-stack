@@ -2,64 +2,16 @@
 
 import PricingCompareSection from "@/components/pricing/compare";
 import { useTheme } from "@/providers/mode-theme";
+import { usePlans } from "@/hooks/use-plans";
+import { money } from "@/lib/format";
+import { planFeatures } from "@/lib/plan-features";
 import "./index.css";
-
-const PRICING_PLANS = [
-    {
-        id: 'starter',
-        name: 'Starter',
-        tagline: 'Perfect for small teams getting started with AI-driven social media.',
-        price: '$99',
-        pricePeriod: '/mo',
-        highlight: false,
-        features: [
-            'Up to 5 Social Profiles',
-            '100 AI Content Generations/mo',
-            'Basic Analytics Dashboard',
-            'Email Support (48h SLA)',
-        ],
-        buttonText: 'Start Free Trial',
-    },
-    {
-        id: 'professional',
-        name: 'Professional',
-        badge: 'Most Popular',
-        tagline: 'Algorithms scaling for growing businesses needing analytics automation.',
-        price: '$299',
-        pricePeriod: '/mo',
-        highlight: true,
-        features: [
-            'Up to 20 Social Profiles',
-            '500 AI Content Generations/mo',
-            'Advanced Analytics & Custom Reports',
-            'Priority Support (12h SLA)',
-            'REST API Access',
-            'Team Collaboration Tools'
-        ],
-        buttonText: 'Start 14-Day Free Trial',
-    },
-    {
-        id: 'enterprise',
-        name: 'Enterprise',
-        tagline: 'Tailored solutions for large organizations with unique requirements.',
-        price: 'Custom',
-        pricePeriod: '',
-        highlight: false,
-        features: [
-            'Unlimited Social Profiles',
-            'Unlimited & Custom Content Engine',
-            'Dedicated Account Manager',
-            '99.9% Uptime SLA Guarantee',
-            'Custom Integrations & Webhooks',
-        ],
-        buttonText: 'Contact Sales',
-    }
-];
 
 export default function Pricing() {
     const { theme } = useTheme();
     const isLight = theme === "light";
     const themeClass = isLight ? "is-light" : "is-dark";
+    const { data: plans, error, reload, choose } = usePlans();
 
     return (
         <main className={`pricing-page-main ${themeClass}`}>
@@ -86,7 +38,7 @@ export default function Pricing() {
 
                         {/* Description */}
                         <p className={`pricing-page-desc ${themeClass}`}>
-                            Choose the plan that's right for your business. All plans include full access during your 14-day free trial.
+                            Start for free and upgrade when you need more accounts, workspaces or AI.
                         </p>
                     </div>
                 </div>
@@ -94,16 +46,18 @@ export default function Pricing() {
 
             {/* Pricing Tiers */}
             <section className="pricing-tiers-section">
+                {error && <div role="alert" className="text-center py-10"><p className="mb-4">We could not load the plans.</p><button type="button" className="btn underline" onClick={reload}>Try again</button></div>}
+                {!plans && !error && <p role="status" className="text-center py-10">Loading plans…</p>}
                 <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 items-center">
 
-                    {PRICING_PLANS.map((plan) => {
-                        const isFeatured = plan.highlight;
+                    {plans?.map((plan) => {
+                        const isFeatured = plan.isPopular;
                         const cardTypeClass = isFeatured
                             ? "pricing-tier-card-featured"
-                            : `pricing-tier-card-standard ${plan.id === 'starter' ? 'is-starter' : 'is-enterprise'}`;
+                            : `pricing-tier-card-standard ${plan.isDefault ? 'is-starter' : 'is-enterprise'}`;
 
                         return (
-                            <div key={plan.id} className={`${cardTypeClass} ${themeClass}`}>
+                            <div key={plan._id} className={`${cardTypeClass} ${themeClass}`}>
                                 {isFeatured && (
                                     <>
                                         <div className={`pricing-tier-featured-glow ${themeClass}`} />
@@ -114,28 +68,26 @@ export default function Pricing() {
                                 <div className="flex flex-col mb-8 relative">
                                     <div className="flex items-center justify-between mb-2">
                                         <h3 className={`pricing-tier-title ${themeClass}`}>{plan.name}</h3>
-                                        {plan.badge && (
+                                        {isFeatured && (
                                             <span className={`pricing-tier-badge ${themeClass}`}>
-                                                {plan.badge}
+                                                Most popular
                                             </span>
                                         )}
                                     </div>
                                     <p className={`pricing-tier-tagline ${isFeatured ? 'is-featured' : 'is-standard'} ${themeClass}`}>
-                                        {plan.tagline}
+                                        {plan.description}
                                     </p>
                                 </div>
 
                                 <div className="mb-8 flex items-baseline gap-1 relative">
                                     <span className={`pricing-tier-price ${isFeatured ? 'is-featured' : 'is-standard'}`}>
-                                        {plan.price}
+                                        {money(plan.monthlyPrice, plan.currency)}
                                     </span>
-                                    {plan.pricePeriod && (
-                                        <span className={`pricing-tier-price-period ${themeClass}`}>{plan.pricePeriod}</span>
-                                    )}
+                                    <span className={`pricing-tier-price-period ${themeClass}`}>/mo</span>
                                 </div>
 
                                 <ul className="flex flex-col gap-5 mb-10 flex-1 relative">
-                                    {plan.features.map((item, i) => (
+                                    {planFeatures(plan).map((item, i) => (
                                         <li key={i} className="flex items-start gap-3">
                                             <svg className={`pricing-tier-check-icon ${isFeatured ? 'is-featured' : 'is-standard'} ${themeClass}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
                                                 <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
@@ -147,8 +99,8 @@ export default function Pricing() {
                                     ))}
                                 </ul>
 
-                                <button className={"btn " + (`${isFeatured ? 'pricing-tier-btn-featured' : 'pricing-tier-btn-standard'} ${themeClass}`)}>
-                                    {plan.buttonText}
+                                <button type="button" onClick={choose} className={"btn " + (`${isFeatured ? 'pricing-tier-btn-featured' : 'pricing-tier-btn-standard'} ${themeClass}`)}>
+                                    {plan.isDefault ? "Start for free" : plan.trialDays ? `Try free for ${plan.trialDays} days` : `Choose ${plan.name}`}
                                 </button>
                             </div>
                         );
@@ -156,7 +108,7 @@ export default function Pricing() {
 
                 </div>
             </section>
-            <PricingCompareSection />
+            {plans && <PricingCompareSection plans={plans} />}
         </main>
     );
 }

@@ -16,7 +16,8 @@ export class RolesGuard implements CanActivate {
       return true;
     }
     const { user } = context.switchToHttp().getRequest();
-    const hasRole = user && requiredRoles.some((role) => user.roles?.includes(role) || user.role === role);
+    // A super admin can do anything an admin can.
+    const hasRole = user?.roles?.includes(Role.SUPER_ADMIN) || user && requiredRoles.some((role) => user.roles?.includes(role) || user.role === role);
     if (!hasRole) {
       throw new ForbiddenException('You do not have permission to access this resource.');
     }

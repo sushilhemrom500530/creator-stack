@@ -26,12 +26,17 @@ import { SocialAccountsService } from '../src/modules/social-accounts/social-acc
 import { SocialAccountsController } from '../src/modules/social-accounts/social-accounts.controller';
 import { Conversation, ConversationSchema } from '../src/modules/inbox/schemas/conversation.schema';
 import { Message, MessageSchema } from '../src/modules/inbox/schemas/message.schema';
+import { Media, MediaSchema } from '../src/modules/uploads/schemas/media.schema';
 import { InboxService } from '../src/modules/inbox/inbox.service';
 import { InboxController } from '../src/modules/inbox/inbox.controller';
 import { FacebookWebhookService } from '../src/modules/inbox/facebook-webhook.service';
 import { FacebookWebhookController } from '../src/modules/inbox/facebook-webhook.controller';
+import { WhatsAppClient } from '../src/modules/whatsapp/whatsapp.client';
 import { FacebookClient } from '../src/providers/social/facebook/facebook.client';
 import { SocialProviderFactory } from '../src/providers/social/social-provider.factory';
+import { AuditLogService } from '../src/modules/audit-log/audit-log.service';
+import { EntitlementsService } from '../src/modules/billing/entitlements.service';
+import { SettingsService } from '../src/modules/settings/settings.service';
 import { MailService } from '../src/modules/mail/mail.service';
 import { TransformInterceptor } from '../src/common/interceptors/transform.interceptor';
 import { GlobalExceptionFilter } from '../src/common/filters/http-exception.filter';
@@ -55,6 +60,7 @@ export async function createNotificationFixture() {
     [Notification.name, NotificationSchema], [User.name, UserSchema], [Workspace.name, WorkspaceSchema],
     [Post.name, PostSchema], [SocialAccount.name, SocialAccountSchema],
     [Conversation.name, ConversationSchema], [Message.name, MessageSchema],
+    [Media.name, MediaSchema],
   ];
   const models = Object.fromEntries(definitions.map(([name, schema]) => [name, connection.model(name, schema)]));
   const assertTestDatabase = () => {
@@ -75,11 +81,16 @@ export async function createNotificationFixture() {
       controllers: [NotificationsController, FacebookWebhookController, InboxController, PostsController, SocialAccountsController],
       providers: [
         ...Object.entries(models).map(([name, model]) => ({ provide: getModelToken(name), useValue: model })),
+        // Plan limits have their own suite (platform.e2e); here every workspace is unlimited.
+        { provide: SettingsService, useValue: { getSettings: jest.fn().mockResolvedValue({ maintenanceMode: false }) } },
+        { provide: AuditLogService, useValue: { log: jest.fn().mockResolvedValue(undefined) } },
+        { provide: EntitlementsService, useValue: { assertCanAddAccount: jest.fn().mockResolvedValue(undefined) } },
         NotificationsService, NotificationEventsService, FacebookWebhookService, InboxService, SocialAccountsService,
         PostsService, PublishingService, FacebookPostInsightsService, JwtStrategy,
         { provide: ConfigService, useValue: new ConfigService({ jwt: { secret }, social: { meta: { appSecret, webhookVerifyToken: 'test-verify-token' } } }) },
         { provide: MailService, useValue: mail },
-        { provide: FacebookClient, useValue: { getMessengerUserProfile: async () => ({ name: 'Test visitor' }) } },
+        { provide: WhatsAppClient, useValue: {} },
+        { provide: FacebookClient, useValue: { getMessengerUserProfile: async () => ({ name: 'Test visitor' }), sendMessengerAction: async () => undefined } },
         { provide: SocialProviderFactory, useValue: { hasProvider: () => true, getProvider: () => externalProvider } },
       ],
     }).compile();
@@ -102,20 +113,24 @@ export async function createNotificationFixture() {
   const otherId = new Types.ObjectId();
   const workspaceId = new Types.ObjectId();
   const accountId = new Types.ObjectId();
-  const token = jwt.sign({ sub: ownerId.toString(), email: 'notifications@example.invalid' }, { expiresIn: '1h' });
-  const otherToken = jwt.sign({ sub: otherId.toString() }, { expiresIn: '1h' });
-  const expiredToken = jwt.sign({ sub: ownerId.toString() }, { expiresIn: -1 });
+  const sid = 'test-session';
+  const token = jwt.sign({ sub: ownerId.toString(), sid, email: 'notifications@example.invalid' }, { expiresIn: '1h' });
+  const otherToken = jwt.sign({ sub: otherId.toString(), sid }, { expiresIn: '1h' });
+  const expiredToken = jwt.sign({ sub: ownerId.toString(), sid }, { expiresIn: -1 });
   return {
     app, connection, models, ownerId, otherId, workspaceId, accountId, token, otherToken, expiredToken, mail, externalProvider,
     service: app.get(NotificationsService) as NotificationsService,
-    shortLivedToken: (seconds: number) => jwt.sign({ sub: ownerId.toString() }, { expiresIn: seconds }),
+    shortLivedToken: (seconds: number) => jwt.sign({ sub: ownerId.toString(), sid }, { expiresIn: seconds }),
     sign: (body: string) => `sha256=${createHmac('sha256', appSecret).update(body).digest('hex')}`,
     async reset() {
       assertTestDatabase();
       await Promise.all(Object.values(models).map(model => model.deleteMany({})));
       mail.sendEmail.mockClear();
       externalProvider.publishPost.mockReset().mockResolvedValue({ success: true, platformPostId: '123_456', platformPostUrl: 'https://www.facebook.com/123/posts/456' });
-      await models.User.create({ _id: ownerId, name: 'Notification tester', email: 'notifications@example.invalid', password: 'unused-test-password' });
+      await models.User.create([
+        { _id: ownerId, name: 'Notification tester', email: 'notifications@example.invalid', password: 'unused-test-password', sessions: [{ sessionId: sid }] },
+        { _id: otherId, name: 'Other tester', email: 'other@example.invalid', password: 'unused-test-password', sessions: [{ sessionId: sid }] },
+      ]);
       await models.Workspace.create({ _id: workspaceId, ownerId, name: 'Notification tests', slug: 'notification-tests' });
       await models.SocialAccount.create({ _id: accountId, userId: ownerId, workspaceId, platform: 'facebook', platformAccountId: '123', accountName: 'Test Page', accessTokenEncrypted: encryptToken('test-token'), metadata: { connectionType: 'page', webhooksSubscribed: true } });
       await models.Post.create({ userId: ownerId, workspaceId, baseContent: 'Notification integration post', status: 'published', targets: [{ accountId, platform: 'facebook', externalPostId: '123_456', status: 'published' }] });

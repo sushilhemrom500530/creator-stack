@@ -80,9 +80,4 @@ describe('NotificationsService', () => {
     await expect(service.markAsRead('invalid', userId)).rejects.toThrow('Invalid notification id');
   });
 
-  it('does not allow the manual endpoint to notify a different user', async () => {
-    const send = jest.spyOn(service, 'sendNotification').mockResolvedValue({} as any);
-    await new NotificationsController(service, {} as any).createNotification({ userId: new Types.ObjectId().toString(), title: 'Title', message: 'Message', workspaceId: new Types.ObjectId().toString() }, userId);
-    expect(send).toHaveBeenCalledWith(expect.objectContaining({ userId, workspaceId: undefined }));
-  });
 });

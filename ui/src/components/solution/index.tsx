@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useTheme } from "@/providers/mode-theme";
 import "./index.css";
 import FeaturesSection from "./features";
@@ -43,12 +44,12 @@ export default function Solutions() {
 
                         {/* Buttons */}
                         <div className="flex flex-col sm:flex-row items-center gap-4">
-                            <button className={"btn " + (`solutions-btn-primary ${themeClass}`)}>
+                            <a href="mailto:support@creatorstack.io?subject=Demo%20request" className={"btn " + (`solutions-btn-primary ${themeClass}`)}>
                                 Request Demo
-                            </button>
-                            <button className={"btn " + (`solutions-btn-secondary ${themeClass}`)}>
-                                View Whitepaper
-                            </button>
+                            </a>
+                            <Link href="/resources" className={"btn " + (`solutions-btn-secondary ${themeClass}`)}>
+                                View Resources
+                            </Link>
                         </div>
                     </div>
                 </div>

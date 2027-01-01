@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState, useCallback, useRef, Suspense } from "react";
-import { useSearchParams, useRouter, usePathname } from "next/navigation";
 import { Modal, Switch, Input, App, Popconfirm, Tag, Spin } from "antd";
 import {
     Share2,
@@ -18,9 +17,10 @@ import {
     Check,
     AlertCircle,
 } from "lucide-react";
-import { FaTwitter, FaLinkedin, FaFacebook, FaInstagram, FaYoutube, FaTiktok, FaPinterest, FaThreads, FaWhatsapp } from "react-icons/fa6";
+import { FaXTwitter, FaLinkedin, FaFacebook, FaInstagram, FaYoutube, FaTiktok, FaPinterest, FaThreads, FaWhatsapp } from "react-icons/fa6";
 import { socialAccountsApi, workspacesApi, getActiveWorkspaceId } from "@/lib/api";
-import { connectedMessage, openCenteredPopup, listenForOAuthResult, type OAuthResult } from "@/lib/oauth-popup";
+import WhatsAppConnect from "./whatsapp-connect";
+import { connectedMessage, openCenteredPopup, listenForOAuthResult, takeOAuthResult, type OAuthResult } from "@/lib/oauth-popup";
 
 const PLATFORM_LABELS: Record<string, string> = {
     facebook: "Facebook",
@@ -31,7 +31,11 @@ const PLATFORM_LABELS: Record<string, string> = {
     linkedin: "LinkedIn",
     youtube: "YouTube",
     tiktok: "TikTok",
+    pinterest: "Pinterest",
 };
+
+/** Their access tokens last hours and are renewed before every post, so an expiry date would only confuse. */
+const RENEWS_ITSELF = new Set(["x", "youtube", "tiktok", "pinterest"]);
 const platformLabel = (p?: string | null) => (p && PLATFORM_LABELS[p]) || (p ? p.toUpperCase() : "Account");
 
 export interface SocialAccountCard {
@@ -185,11 +189,11 @@ const DEFAULT_PLATFORMS: SocialAccountCard[] = [
     {
         id: "x",
         platform: "x",
-        name: "X (Twitter)",
+        name: "X",
         handle: "Not connected",
         connected: false,
-        icon: FaTwitter,
-        color: "text-sky-500 bg-sky-50 border-sky-100",
+        icon: FaXTwitter,
+        color: "text-zinc-800 bg-zinc-100 border-zinc-200",
         badgeColor: "border-sky-200 text-sky-600 bg-sky-50",
         date: "Not connected",
         followers: "0",
@@ -203,7 +207,7 @@ const DEFAULT_PLATFORMS: SocialAccountCard[] = [
     {
         id: "linkedin",
         platform: "linkedin",
-        name: "LinkedIn Profile / Page",
+        name: "LinkedIn Profile",
         handle: "Not connected",
         connected: false,
         icon: FaLinkedin,
@@ -254,15 +258,32 @@ const DEFAULT_PLATFORMS: SocialAccountCard[] = [
         tokenExpiry: "Never",
         status: "disconnected",
     },
+    {
+        id: "pinterest",
+        platform: "pinterest",
+        name: "Pinterest",
+        handle: "Not connected",
+        connected: false,
+        icon: FaPinterest,
+        color: "text-red-700 bg-red-50 border-red-100",
+        badgeColor: "border-red-200 text-red-700 bg-red-50",
+        date: "Not connected",
+        followers: "0",
+        postsCount: 0,
+        autoPublish: false,
+        autoSyncAnalytics: false,
+        notifyErrors: false,
+        tokenExpiry: "Never",
+        status: "disconnected",
+    },
 ];
 
 function ConnectedAccountsInner() {
     const { message } = App.useApp();
-    const searchParams = useSearchParams();
-    const router = useRouter();
-    const pathname = usePathname();
     const [accounts, setAccounts] = useState<SocialAccountCard[]>(DEFAULT_PLATFORMS);
     const [isLoading, setIsLoading] = useState(false);
+    /** Platforms this installation has credentials for; undefined until known. */
+    const [available, setAvailable] = useState<Set<string>>();
     const [searchTerm, setSearchTerm] = useState("");
     const [filterTab, setFilterTab] = useState<"all" | "connected" | "disconnected">("all");
 
@@ -303,10 +324,11 @@ function ConnectedAccountsInner() {
         setIsLoading(true);
         try {
             const wsId = await getOrFetchWorkspaceId();
-            const liveAccounts = await socialAccountsApi.getAccounts(wsId);
+            const [liveAccounts, platforms] = await Promise.all([socialAccountsApi.getAccounts(wsId), socialAccountsApi.getPlatforms()]);
+            setAvailable(new Set(platforms.filter((p) => p.available).map((p) => p.platform)));
 
-            setAccounts((prev) => {
-                return prev.map((template) => {
+            setAccounts(() => {
+                return DEFAULT_PLATFORMS.flatMap((template) => {
                     const matches = liveAccounts.filter(
                         (a) => a.platform?.toLowerCase() === template.platform.toLowerCase()
                     );
@@ -324,12 +346,15 @@ function ConnectedAccountsInner() {
                             .map((a) => ({ dbId: a._id, name: a.accountName, avatarUrl: a.profilePictureUrl, status: a.status }))
                         : [];
 
-                    if (match) {
-                        return {
+                    // Every other account of the platform gets its own card (Facebook Pages are listed under the main account).
+                    const shown = !match ? [] : template.platform === "facebook" ? [match] : [match, ...matches.filter((a) => a._id !== match._id)];
+                    if (shown.length) {
+                        return shown.map((match, index) => ({
                             ...template,
+                            id: index ? match._id : template.id,
                             dbId: match._id,
                             handle: match.username
-                                ? `@${match.username}`
+                                ? template.platform === "whatsapp" ? `${match.accountName} · ${match.username}` : `@${match.username}`
                                 : (template.platform === "facebook" && match.metadata?.facebookUser?.name) || match.accountName,
                             connected: match.status === "active",
                             followers: match.followersCount ? `${match.followersCount.toLocaleString()}` : "0",
@@ -337,7 +362,9 @@ function ConnectedAccountsInner() {
                             autoPublish: match.autoPublish ?? true,
                             autoSyncAnalytics: match.autoSyncAnalytics ?? true,
                             notifyErrors: match.notifyErrors ?? true,
-                            tokenExpiry: match.tokenExpiresAt
+                            tokenExpiry: RENEWS_ITSELF.has(template.platform)
+                                ? "Renews itself"
+                                : match.tokenExpiresAt
                                 ? `${Math.max(0, Math.ceil((new Date(match.tokenExpiresAt).getTime() - Date.now()) / (1000 * 60 * 60 * 24)))} days remaining`
                                 : "Permanent",
                             status: match.status,
@@ -347,47 +374,17 @@ function ConnectedAccountsInner() {
                             avatarUrl: match.profilePictureUrl,
                             metadata: match.metadata,
                             facebookPages,
-                        };
+                        }));
                     }
-                    return template;
+                    return [template];
                 });
             });
         } catch (error: any) {
-            // Silently fall back to default template cards if not authenticated yet
-            console.log("Using template accounts (backend sync standby):", error.message);
+            message.error(`Could not load your connected accounts: ${error.message}`);
         } finally {
             setIsLoading(false);
         }
-    }, [getOrFetchWorkspaceId]);
-
-    // Handle OAuth status redirect parameters
-    useEffect(() => {
-        const status = searchParams.get("status");
-        const platform = searchParams.get("platform");
-        const errorMsg = searchParams.get("message");
-
-        if (status === "success" && platform) {
-            message.success({
-                content: connectedMessage(
-                    platformLabel(platform),
-                    searchParams.get("accountName") || undefined,
-                    searchParams.get("connectionType") || undefined,
-                    Number(searchParams.get("pagesConnected") || 0),
-                ),
-                duration: 6,
-            });
-            loadAccounts();
-        } else if (status === "cancelled") {
-            message.info("Connection cancelled. No changes were made.");
-        } else if (status === "error" && errorMsg) {
-            message.error({ content: `Connection failed: ${errorMsg}`, duration: 8 });
-        }
-
-        // Clear the OAuth result from the URL so a refresh doesn't repeat the toast.
-        if (status) {
-            router.replace(pathname, { scroll: false });
-        }
-    }, [searchParams, loadAccounts, message, router, pathname]);
+    }, [getOrFetchWorkspaceId, message]);
 
     useEffect(() => {
         loadAccounts();
@@ -432,6 +429,12 @@ function ConnectedAccountsInner() {
         }
     }, [endOAuthSession, loadAccounts, message]);
 
+    // Result of a connection made without a popup, in this same tab.
+    useEffect(() => {
+        const result = takeOAuthResult();
+        if (result) handleOAuthResult(result);
+    }, [handleOAuthResult]);
+
     // Start OAuth: compact popup when allowed, full-page redirect as a fallback.
     const handleConfirmConnect = async () => {
         if (!connectModalAccount) return;
@@ -445,11 +448,11 @@ function ConnectedAccountsInner() {
         try {
             const wsId = await getOrFetchWorkspaceId();
             const frontendUrl = typeof window !== "undefined" ? window.location.origin : undefined;
-            const data = await socialAccountsApi.getOAuthUrl(platform, wsId, undefined, frontendUrl, popup ? "popup" : "page");
+            const data = await socialAccountsApi.getOAuthUrl(platform, wsId, frontendUrl, popup ? "popup" : "page");
             if (!data?.authUrl) throw new Error("No authorization URL returned by server.");
 
             if (!popup) {
-                // Popup blocked: classic full-page redirect; the result comes back via URL params.
+                // Popup blocked: classic full-page redirect; the result comes back through /oauth/complete.
                 message.loading(`Redirecting to ${platformLabel(platform)}…`, 1.5);
                 window.location.href = data.authUrl;
                 return;
@@ -589,34 +592,35 @@ function ConnectedAccountsInner() {
     });
 
     const activeCount = accounts.filter((a) => a.connected).length;
-    const totalCount = accounts.length;
+    const platformCount = new Set(accounts.filter((a) => a.connected).map((a) => a.platform)).size;
+    const attentionCount = accounts.filter((a) => a.needsReconnect).length;
 
     const metricsData = [
         {
-            title: "Connected Hubs",
-            value: `${activeCount} / ${totalCount}`,
-            subtitle: "Platforms integrated",
+            title: "Platforms",
+            value: `${platformCount} / ${DEFAULT_PLATFORMS.length}`,
+            subtitle: "With a connected account",
             icon: Share2,
             iconColor: "text-purple-600 bg-purple-50",
         },
         {
-            title: "Active Streams",
+            title: "Active accounts",
             value: `${activeCount}`,
-            subtitle: "Ready for direct publishing",
+            subtitle: "Connected and working",
             icon: Zap,
             iconColor: "text-emerald-600 bg-emerald-50",
         },
         {
-            title: "Token Health",
-            value: `${activeCount > 0 ? "100%" : "0%"}`,
-            subtitle: "All tokens encrypted (AES-256)",
+            title: "Need attention",
+            value: `${attentionCount}`,
+            subtitle: attentionCount ? "Reconnect to keep posting" : "Every connection is working",
             icon: ShieldCheck,
             iconColor: "text-blue-600 bg-blue-50",
         },
         {
-            title: "Security State",
+            title: "Access keys",
             value: "Encrypted",
-            subtitle: "CSRF & OAuth State Protected",
+            subtitle: "Stored encrypted, never shown",
             icon: Lock,
             iconColor: "text-amber-600 bg-amber-50",
         },
@@ -629,12 +633,12 @@ function ConnectedAccountsInner() {
                 <div>
                     <div className="flex items-center gap-2 mb-2">
                         <span className="px-3 py-1 text-xs font-semibold uppercase tracking-wider bg-purple-500/30 text-purple-300 rounded-full border border-purple-400/30">
-                            Enterprise Integrations
+                            Connections
                         </span>
                     </div>
-                    <h1 className="text-2xl md:text-3xl font-bold">Social Account Ecosystem</h1>
+                    <h1 className="text-2xl md:text-3xl font-bold">Connected accounts</h1>
                     <p className="text-purple-200/80 text-sm mt-1 max-w-xl">
-                        Connect Facebook, Instagram, Threads, WhatsApp, X, and LinkedIn to publish once and schedule across all networks simultaneously.
+                        Connect your social accounts once, then write, schedule and publish to all of them from one place.
                     </p>
                 </div>
                 <button
@@ -758,7 +762,12 @@ function ConnectedAccountsInner() {
                                 {account.connected ? (
                                     <div className="mt-4 pt-3 border-t border-zinc-100 dark:border-zinc-800/80 grid grid-cols-2 gap-2 text-left">
                                         <div>
-                                            {isFacebookProfileOnly(account) ? (
+                                            {account.platform === "whatsapp" ? (
+                                                <>
+                                                    <span className="text-[10px] uppercase text-zinc-400 font-semibold tracking-wider">Used for</span>
+                                                    <p className="text-sm font-bold text-zinc-900 dark:text-zinc-100">Inbox</p>
+                                                </>
+                                            ) : isFacebookProfileOnly(account) ? (
                                                 <>
                                                     <span className="text-[10px] uppercase text-zinc-400 font-semibold tracking-wider">Account</span>
                                                     <p className="text-sm font-bold text-zinc-900 dark:text-zinc-100">Personal</p>
@@ -785,7 +794,9 @@ function ConnectedAccountsInner() {
                                 ) : (
                                     <div className="mt-4 pt-3 border-t border-zinc-100 dark:border-zinc-800/80">
                                         <p className="text-xs text-zinc-400 dark:text-zinc-500">
-                                            Click connect to authenticate and grant publishing permissions.
+                                            {available && !available.has(account.platform)
+                                                ? "Not available yet. The site owner has to set this platform up first."
+                                                : account.platform === "whatsapp" ? "Connect a number to answer messages in the Inbox." : "Connect this account to publish to it."}
                                         </p>
                                     </div>
                                 )}
@@ -810,7 +821,7 @@ function ConnectedAccountsInner() {
                                             cancelText="Cancel"
                                             okButtonProps={{ danger: true }}
                                         >
-                                            <button className="btn p-2 text-zinc-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 rounded-xl transition-colors">
+                                            <button aria-label={`Disconnect ${account.name}`} className="btn p-2 text-zinc-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 rounded-xl transition-colors">
                                                 <XCircle className="w-4 h-4" />
                                             </button>
                                         </Popconfirm>
@@ -818,10 +829,11 @@ function ConnectedAccountsInner() {
                                 ) : (
                                     <button
                                         onClick={() => handleOpenConnect(account)}
-                                        className="btn w-full flex items-center justify-center gap-1.5 py-2 px-4 bg-purple-600 hover:bg-purple-700 text-white text-xs font-medium rounded-xl transition-colors shadow-sm active:scale-95"
+                                        disabled={!available?.has(account.platform)}
+                                        className="btn disabled:opacity-50 disabled:cursor-not-allowed w-full flex items-center justify-center gap-1.5 py-2 px-4 bg-purple-600 hover:bg-purple-700 text-white text-xs font-medium rounded-xl transition-colors shadow-sm active:scale-95"
                                     >
                                         {account.needsReconnect ? <RefreshCw className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
-                                        {account.needsReconnect ? "Reconnect" : "Connect"} {account.platform.toUpperCase()}
+                                        {account.needsReconnect ? "Reconnect" : "Connect"} {platformLabel(account.platform)}
                                     </button>
                                 )}
                             </div>
@@ -846,8 +858,20 @@ function ConnectedAccountsInner() {
                 onCancel={() => setConnectModalAccount(null)}
                 footer={null}
                 centered
+                destroyOnHidden
             >
-                <div className="space-y-4 py-3">
+                {connectModalAccount?.platform === "whatsapp" ? (
+                    <WhatsAppConnect
+                        getWorkspaceId={getOrFetchWorkspaceId}
+                        onCancel={() => setConnectModalAccount(null)}
+                        onConnected={(name, warning) => {
+                            setConnectModalAccount(null);
+                            if (warning) message.warning({ content: `${name} is connected, but messages cannot arrive yet: ${warning}`, duration: 10 });
+                            else message.success(`${name} is connected. New messages will appear in your Inbox.`);
+                            loadAccounts();
+                        }}
+                    />
+                ) : <div className="space-y-4 py-3">
                     <p className="text-xs text-zinc-600 dark:text-zinc-400">
                         A secure {platformLabel(connectModalAccount?.platform)} window will open. If you&apos;re already signed in to{" "}
                         {connectModalAccount?.platform === "facebook" || connectModalAccount?.platform === "instagram" ? "Facebook" : "the platform"} in this
@@ -866,8 +890,8 @@ function ConnectedAccountsInner() {
                     <div className="bg-purple-50 dark:bg-purple-950/30 border border-purple-100 dark:border-purple-900 rounded-xl p-3.5 flex items-start gap-3">
                         <ShieldCheck className="w-5 h-5 text-purple-600 mt-0.5 shrink-0" />
                         <div className="text-xs text-purple-900 dark:text-purple-200">
-                            <span className="font-semibold block">Encrypted OAuth Pipeline</span>
-                            All access tokens are encrypted with AES-256-GCM before saving in our database and protected against CSRF attacks.
+                            <span className="font-semibold block">Your password stays with the platform</span>
+                            We only receive an access key, store it encrypted, and you can disconnect at any time.
                         </div>
                     </div>
 
@@ -912,7 +936,7 @@ function ConnectedAccountsInner() {
                             )}
                         </button>
                     </div>
-                </div>
+                </div>}
             </Modal>
 
             {/* Manage Modal */}
@@ -1030,7 +1054,7 @@ function ConnectedAccountsInner() {
                         })()}
 
                         {/* Token Health */}
-                        <div className="flex items-center justify-between p-3.5 bg-zinc-50 dark:bg-zinc-800/50 rounded-xl border border-zinc-200 dark:border-zinc-700">
+                        {manageModalAccount.platform !== "whatsapp" && <div className="flex items-center justify-between p-3.5 bg-zinc-50 dark:bg-zinc-800/50 rounded-xl border border-zinc-200 dark:border-zinc-700">
                             <div>
                                 <span className="text-xs font-semibold block text-zinc-800 dark:text-zinc-200">OAuth Access Token</span>
                                 <span className="text-[11px] text-zinc-500">{manageModalAccount.tokenExpiry}</span>
@@ -1043,10 +1067,11 @@ function ConnectedAccountsInner() {
                                 <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingToken ? 'animate-spin' : ''}`} />
                                 Refresh Token
                             </button>
-                        </div>
+                        </div>}
 
-                        {/* Facebook Messenger / webhook health */}
-                        {manageModalAccount.platform === "facebook" && !isFacebookProfileOnly(manageModalAccount) && (() => {
+                        {/* Inbox / webhook health. Instagram takes part once messaging is switched on for this installation. */}
+                        {((manageModalAccount.platform === "facebook" && !isFacebookProfileOnly(manageModalAccount)) || manageModalAccount.platform === "whatsapp"
+                            || (manageModalAccount.platform === "instagram" && manageModalAccount.metadata?.webhooksSubscribed !== undefined)) && (() => {
                             const meta = manageModalAccount.metadata || {};
                             const missing: string[] = Array.isArray(meta.missingMessagingPermissions) ? meta.missingMessagingPermissions : [];
                             const enabled = meta.webhooksSubscribed === true && missing.length === 0;
@@ -1056,11 +1081,12 @@ function ConnectedAccountsInner() {
                                     : "bg-amber-50 border-amber-200 dark:bg-amber-950/30 dark:border-amber-900"}`}
                                 >
                                     <span className="text-xs font-semibold block text-zinc-800 dark:text-zinc-200">
-                                        Messenger inbox & notifications: {enabled ? "Active" : "Not active"}
+                                        Inbox & notifications: {enabled ? "Active" : "Not active"}
                                     </span>
                                     <span className="text-[11px] text-zinc-600 dark:text-zinc-400 block mt-0.5">
                                         {enabled
-                                            ? "New messages and comments arrive in your Inbox and notifications in real time."
+                                            ? "New messages arrive in your Inbox and notifications in real time."
+                                            : manageModalAccount.platform === "whatsapp" ? meta.webhookError
                                             : missing.length > 0
                                                 ? `Missing permissions: ${missing.join(", ")}. Disconnect and reconnect, keeping all permissions on.`
                                                 : meta.webhookError
@@ -1073,29 +1099,19 @@ function ConnectedAccountsInner() {
 
                         {/* Settings Toggles */}
                         <div className="space-y-3 pt-2">
-                            <h5 className="text-xs font-bold uppercase tracking-wider text-zinc-400">Publishing & Automation</h5>
+                            <h5 className="text-xs font-bold uppercase tracking-wider text-zinc-400">{manageModalAccount.platform === "whatsapp" ? "Alerts" : "Analytics & alerts"}</h5>
 
-                            <div className="flex items-center justify-between py-1">
-                                <div>
-                                    <span className="text-xs font-medium block text-zinc-800 dark:text-zinc-200">Automatic Publishing</span>
-                                    <span className="text-[11px] text-zinc-400">Allow queue engine to publish posts automatically</span>
-                                </div>
-                                <Switch
-                                    checked={manageModalAccount.autoPublish}
-                                    onChange={(v) => handleToggleSetting("autoPublish", v)}
-                                />
-                            </div>
-
+                            {manageModalAccount.platform !== "whatsapp" && <>
                             <div className="flex items-center justify-between py-1">
                                 <div>
                                     <span className="text-xs font-medium block text-zinc-800 dark:text-zinc-200">Auto Sync Analytics</span>
-                                    <span className="text-[11px] text-zinc-400">Sync impressions, reach, and engagement daily</span>
+                                    <span className="text-[11px] text-zinc-400">Save followers, views and engagement every day for your history charts</span>
                                 </div>
                                 <Switch
                                     checked={manageModalAccount.autoSyncAnalytics}
                                     onChange={(v) => handleToggleSetting("autoSyncAnalytics", v)}
                                 />
-                            </div>
+                            </div></>}
 
                             <div className="flex items-center justify-between py-1">
                                 <div>
@@ -1123,6 +1139,12 @@ function ConnectedAccountsInner() {
                                     Disconnect Account
                                 </button>
                             </Popconfirm>
+                            <button
+                                onClick={() => { const another = manageModalAccount; setManageModalAccount(null); handleOpenConnect(another); }}
+                                className="btn ml-auto mr-3 text-xs font-semibold text-primary"
+                            >
+                                Connect another {platformLabel(manageModalAccount.platform)} account
+                            </button>
                             <button
                                 onClick={() => setManageModalAccount(null)}
                                 className="btn px-4 py-1.5 text-xs font-medium bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 rounded-xl"

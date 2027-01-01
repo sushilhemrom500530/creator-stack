@@ -12,21 +12,25 @@ import {
   HttpStatus,
   Req,
   Res,
+  Logger,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiQuery, ApiParam } from '@nestjs/swagger';
 import type { Response, Request } from 'express';
 import { ConfigService } from '@nestjs/config';
 import { SocialAccountsService } from './social-accounts.service';
-import { ConnectAccountDto, UpdateAccountDto } from './dto';
+import { CompleteOAuthDto, UpdateAccountDto } from './dto';
 import { CurrentUser } from '../../common/decorators';
 import { JwtAuthGuard } from '../auth/guards';
 import { SocialPlatform } from './schemas/social-account.schema';
 import { Public } from '../../common/decorators/public.decorator';
+import { sameText } from '../../common/utils/compare.util';
 import { validateOAuthState } from '../../common/utils/oauth-state.util';
 
 @ApiTags('Social Accounts')
 @Controller('social-accounts')
 export class SocialAccountsController {
+  private readonly logger = new Logger(SocialAccountsController.name);
+
   constructor(
     private readonly socialAccountsService: SocialAccountsService,
     private readonly configService: ConfigService,
@@ -45,7 +49,7 @@ export class SocialAccountsController {
     if (
       verifyToken &&
       mode === 'subscribe' &&
-      token === verifyToken &&
+      typeof token === 'string' && sameText(token, verifyToken) &&
       typeof challenge === 'string'
     ) {
       return res.status(HttpStatus.OK).type('text/plain').send(challenge);
@@ -63,7 +67,6 @@ export class SocialAccountsController {
   @ApiOperation({ summary: 'Generate OAuth authorization URL with CSRF-protected state' })
   @ApiParam({ name: 'platform', enum: SocialPlatform })
   @ApiQuery({ name: 'workspaceId', required: true })
-  @ApiQuery({ name: 'redirectUri', required: false })
   @ApiQuery({ name: 'frontendUrl', required: false })
   @ApiQuery({ name: 'display', required: false, enum: ['popup', 'page'], description: 'popup = compact consent window that reports back to the opener' })
   @ApiResponse({ status: HttpStatus.OK, description: 'Authorization URL and state generated' })
@@ -71,7 +74,6 @@ export class SocialAccountsController {
     @Param('platform') platform: SocialPlatform,
     @Query('workspaceId') workspaceId: string,
     @CurrentUser('userId') userId: string,
-    @Query('redirectUri') redirectUri?: string,
     @Query('frontendUrl') frontendUrlQuery?: string,
     @Query('display') display?: string,
     @Req() req?: Request,
@@ -87,7 +89,6 @@ export class SocialAccountsController {
       platform,
       workspaceId,
       userId,
-      redirectUri,
       cleanFrontendUrl,
       display === 'popup' ? 'popup' : 'page',
     );
@@ -98,65 +99,62 @@ export class SocialAccountsController {
    */
   @Public()
   @Get('oauth/:platform/callback')
-  @ApiOperation({ summary: 'OAuth callback receiver from third-party social networks' })
+  @ApiOperation({ summary: 'Hands a platform\'s answer to the web app, which finishes the connection as the signed-in person' })
   @ApiParam({ name: 'platform', enum: SocialPlatform })
   @ApiQuery({ name: 'code', required: false })
   @ApiQuery({ name: 'state', required: false })
   @ApiQuery({ name: 'error', required: false })
   @ApiQuery({ name: 'error_description', required: false })
-  async handleOAuthCallback(
-    @Param('platform') platform: SocialPlatform,
+  handleOAuthCallback(
+    @Param('platform') platform: string,
     @Query('code') code: string,
     @Query('state') state: string,
     @Query('error') error: string,
     @Query('error_description') errorDescription: string,
     @Res() res: Response,
   ) {
-    const allowedOrigins = (process.env.CORS_ORIGIN || '')
-      .split(',')
-      .map((o) => o.trim().replace(/\/$/, ''))
-      .filter(Boolean);
+    const allowedOrigins = this.configService.get<string[]>('cors.origin') || [];
     let frontendUrl = allowedOrigins[0] || 'http://localhost:3000';
-    let isPopup = false;
-    if (state) {
-      try {
-        const payload = validateOAuthState(state);
-        // Only redirect back to a known frontend origin (prevents open redirects).
-        if (payload.frontendUrl && allowedOrigins.includes(payload.frontendUrl.replace(/\/$/, ''))) {
-          frontendUrl = payload.frontendUrl;
-        }
-        isPopup = payload.display === 'popup';
-      } catch (_) {}
-    }
-
-    // Popup flows land on a lightweight page that hands the result to the opener and closes itself;
-    // full-page flows return to the connected-accounts screen.
-    const resultPath = isPopup ? '/oauth/complete' : '/user/connected-accounts';
-    const redirectWith = (params: Record<string, string>) =>
-      res.redirect(`${frontendUrl}${resultPath}?${new URLSearchParams(params).toString()}`);
-
-    if (error || !code) {
-      // User pressed "Cancel"/"Not now" in the dialog: report it as a cancellation, not a failure.
-      const cancelled = error === 'access_denied';
-      const errorMsg = errorDescription || error || 'Authorization was denied or cancelled.';
-      return redirectWith({ status: cancelled ? 'cancelled' : 'error', platform, message: errorMsg });
-    }
-
+    let display = 'page';
     try {
-      const account = await this.socialAccountsService.handleOAuthCallback(platform, code, state);
-      return redirectWith({
-        status: 'success',
-        platform,
-        accountId: account._id.toString(),
-        accountName: account.accountName || '',
-        // Facebook: 'profile' = the person's own account (primary connection).
-        connectionType: account.metadata?.connectionType || '',
-        // Facebook Pages connected in the same login, alongside the main account.
-        pagesConnected: String(Array.isArray(account.metadata?.connectedPageIds) ? account.metadata.connectedPageIds.length : 0),
-      });
-    } catch (error: any) {
-      return redirectWith({ status: 'error', platform, message: error.message });
+      const payload = validateOAuthState(state);
+      // Only redirect back to a known frontend origin (prevents open redirects).
+      if (payload.frontendUrl && allowedOrigins.includes(payload.frontendUrl)) frontendUrl = payload.frontendUrl;
+      if (payload.display === 'popup') display = 'popup';
+    } catch {
+      // Checked again, with an explanation, when the connection is completed.
     }
+
+    // Nothing is connected here: this address is public, and anyone could be sent to it with somebody else's
+    // link. The part after # never reaches a server, so the code stays out of logs and Referer headers.
+    const params: Record<string, string> = { platform: String(platform), display };
+    if (typeof code === 'string' && typeof state === 'string' && code && state && !error) Object.assign(params, { code, state });
+    else {
+      // "Cancel" in the dialog is a cancellation, not a failure.
+      params.status = error === 'access_denied' ? 'cancelled' : 'error';
+      this.logger.warn(`${params.platform} refused a connection: ${String(errorDescription || error || 'no code').slice(0, 300)}`);
+    }
+    return res.redirect(`${frontendUrl}/oauth/complete#${new URLSearchParams(params)}`);
+  }
+
+  /** Second half of connecting: only the person who started it can finish it. */
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  @Post('oauth/:platform/complete')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Finish connecting an account with the code from the platform' })
+  @ApiParam({ name: 'platform', enum: SocialPlatform })
+  async completeOAuth(@Param('platform') platform: SocialPlatform, @Body() dto: CompleteOAuthDto, @CurrentUser('userId') userId: string) {
+    const account = await this.socialAccountsService.handleOAuthCallback(platform, dto.code, dto.state, userId);
+    return {
+      platform,
+      accountId: account._id.toString(),
+      accountName: account.accountName || '',
+      // Facebook: 'profile' = the person's own account (primary connection).
+      connectionType: account.metadata?.connectionType || '',
+      // Facebook Pages connected in the same login, alongside the main account.
+      pagesConnected: Array.isArray(account.metadata?.connectedPageIds) ? account.metadata.connectedPageIds.length : 0,
+    };
   }
 
   /**
@@ -191,21 +189,6 @@ export class SocialAccountsController {
   }
 
   /**
-   * Connect a social account manually
-   */
-  @ApiBearerAuth()
-  @UseGuards(JwtAuthGuard)
-  @Post('connect')
-  @ApiOperation({ summary: 'Connect a social account to a workspace' })
-  @ApiResponse({ status: HttpStatus.CREATED, description: 'Social account connected successfully' })
-  connect(
-    @CurrentUser('userId') userId: string,
-    @Body() connectAccountDto: ConnectAccountDto,
-  ) {
-    return this.socialAccountsService.connect(userId, connectAccountDto);
-  }
-
-  /**
    * Get all connected accounts for a workspace
    */
   @ApiBearerAuth()
@@ -219,6 +202,22 @@ export class SocialAccountsController {
     @CurrentUser('userId') userId: string,
   ) {
     return this.socialAccountsService.findAllByWorkspace(workspaceId, userId);
+  }
+
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  @Get('platforms')
+  @ApiOperation({ summary: 'List platforms and whether they can be connected on this installation' })
+  getPlatforms() {
+    return this.socialAccountsService.getPlatforms();
+  }
+
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  @Get(':id/publish-options')
+  @ApiOperation({ summary: 'Get the choices this account needs for a new post (boards, audiences)' })
+  getPublishOptions(@Param('id') id: string, @CurrentUser('userId') userId: string) {
+    return this.socialAccountsService.getPublishOptions(id, userId);
   }
 
   /**

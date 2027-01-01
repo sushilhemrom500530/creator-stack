@@ -47,8 +47,9 @@ export class PublishingController {
     @CurrentUser('userId') userId: string,
   ) {
     // Throws 404/403 unless the post exists in a workspace the user belongs to.
-    await this.postsService.findOne(id, userId);
-    return this.publishingService.publishPost(id);
+    // In a workspace with reviews, an editor's post goes to the reviewers instead.
+    const version = await this.postsService.readyToPublish(id, userId);
+    return version ? this.publishingService.publishPost(id, { version }) : this.postsService.findOne(id, userId);
   }
 
   /**
@@ -63,8 +64,8 @@ export class PublishingController {
     @Param('accountId') accountId: string,
     @CurrentUser('userId') userId: string,
   ) {
-    await this.postsService.findOne(postId, userId);
-    return this.publishingService.retryTarget(postId, accountId, userId);
+    const version = await this.postsService.readyToPublish(postId, userId);
+    return version ? this.publishingService.retryTarget(postId, accountId, userId, version) : this.postsService.findOne(postId, userId);
   }
 
   /**
@@ -80,7 +81,7 @@ export class PublishingController {
     @CurrentUser('userId') userId: string,
     @Body() body: MarkSharedDto,
   ) {
-    await this.postsService.findOne(postId, userId);
+    await this.postsService.findOne(postId, userId, 'content');
     return this.publishingService.markTargetShared(postId, accountId, body?.postUrl);
   }
 }
