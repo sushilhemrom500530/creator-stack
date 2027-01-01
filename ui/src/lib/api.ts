@@ -506,7 +506,7 @@ export const authApi = {
   socialProviders: () => api.get<string[]>('/auth/providers'),
   completeSocialLogin: (dto: { code: string; nonce: string }) => api.post<{ user: SessionUser; accessToken: string }>('/auth/social/complete', dto),
 
-  login: (dto: { email: string; password: string }) =>
+  login: (dto: { email: string; password: string; remember: boolean }) =>
     api.post<{
       user: SessionUser;
       accessToken: string;

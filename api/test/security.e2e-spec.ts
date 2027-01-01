@@ -71,6 +71,16 @@ import { api, startApp, testAppSecret as appSecret, testMongoUri, testPassword a
       expect(String(user.res.headers['set-cookie'])).toMatch(/cs_refresh=.*HttpOnly/);
     });
 
+    it('forgets the sign-in when the browser closes if asked to, also after a refresh', async () => {
+      const user = await signUp('shared-computer');
+      const refreshCookie = (res: request.Response) => String((res.headers['set-cookie'] as unknown as string[]).find((c) => c.startsWith('cs_refresh=')));
+      expect(refreshCookie(user.res)).toContain('Expires=');
+      const res = await http().post(api('/auth/login')).send({ email: user.email, password, remember: false }).expect(200);
+      expect(refreshCookie(res)).not.toMatch(/Expires=|Max-Age=/i);
+      const refreshed = await http().post(api('/auth/refresh')).set('Cookie', cookieOf(res)).expect(200);
+      expect(refreshCookie(refreshed)).not.toMatch(/Expires=|Max-Age=/i);
+    });
+
     it('logout ends the session on the server, for both tokens', async () => {
       const user = await signUp('leaver');
       await as(user.token).get('/users/me').expect(200);

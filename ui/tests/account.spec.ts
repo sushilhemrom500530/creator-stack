@@ -93,6 +93,26 @@ test('login becomes usable again when the server does not answer', async ({ page
     await expect(page.getByRole('button', { name: 'Sign in to Dashboard' })).toBeEnabled();
 });
 
+for (const remember of [true, false]) {
+    test(`a sign-in ${remember ? 'stays after' : 'ends with'} closing the browser when that is chosen`, async ({ page, context }) => {
+        const calls = await mockApi(page, (path) => (path === '/auth/login' ? { data: { accessToken: 'new-token', user: { id: testUser._id, ...testUser } } } : undefined));
+        await page.goto('/auth/login?redirect=/user/settings');
+        await page.getByPlaceholder(/@/).first().fill('tester@example.invalid');
+        await page.locator('input[type=password]').first().fill('Correct-horse-1');
+        await page.getByLabel('Keep me signed in on this device').setChecked(remember);
+        await page.locator('form button[type=submit]').first().click();
+        await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
+        expect(calls.find((c) => c.path === '/auth/login')?.body).toMatchObject({ remember });
+        // Browsers drop cookies without an expiry on closing, and pages without this one lead to login.
+        const cookie = (await context.cookies()).find((c) => c.name === 'cs_role');
+        expect(cookie!.expires === -1).toBe(!remember);
+        if (cookie!.expires === -1) await context.clearCookies({ name: 'cs_role' });
+        await page.goto('/user/settings');
+        await expect(page).toHaveURL(remember ? /\/user\/settings$/ : /\/auth\/login/);
+        await expect.poll(() => page.evaluate(() => localStorage.getItem('token'))).toBe(remember ? 'new-token' : null);
+    });
+}
+
 test('an ended session goes to login and leaves nothing behind', async ({ page }) => {
     await signIn(page);
     await mockApi(page, (path) => ({ status: 401, data: { message: `ended ${path}` } }));

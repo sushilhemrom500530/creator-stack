@@ -14,6 +14,8 @@ export interface SessionUser {
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL;
 const ROLE_COOKIE = 'cs_role';
+/** Set when this sign-in should end with the browser. */
+const BROWSER_ONLY = 'cs_browser_only';
 const TOKEN_KEYS = ['token', 'accessToken', 'auth_token', 'access_token', 'jwt'];
 /** Text handed from the AI assistant to the post composer. */
 export const COMPOSER_DRAFT = 'creator_composer_draft';
@@ -41,30 +43,38 @@ export function getStoredUser(): SessionUser | null {
   try { return JSON.parse(localStorage.getItem('user') || 'null'); } catch { return null; }
 }
 
-function writeRoleCookie(value: string, maxAge: number) {
+/** Without `maxAge` the browser drops the cookie when it closes. */
+function writeRoleCookie(value: string, maxAge?: number) {
   const secure = window.location.protocol === 'https:' ? '; Secure' : '';
-  document.cookie = `${ROLE_COOKIE}=${value}; path=/; max-age=${maxAge}; SameSite=Lax${secure}`;
+  document.cookie = `${ROLE_COOKIE}=${value}; path=/;${maxAge === undefined ? '' : ` max-age=${maxAge};`} SameSite=Lax${secure}`;
 }
 
 export function saveUser(user: SessionUser) {
   localStorage.setItem('user', JSON.stringify(user));
-  writeRoleCookie(isAdminUser(user) ? 'admin' : 'user', 30 * 24 * 60 * 60);
+  writeRoleCookie(isAdminUser(user) ? 'admin' : 'user', localStorage.getItem(BROWSER_ONLY) ? undefined : 30 * 24 * 60 * 60);
   window.dispatchEvent(new Event(SESSION_CHANGED));
 }
 
-export function saveSession(accessToken: string, user: SessionUser) {
+export function saveSession(accessToken: string, user: SessionUser, remember = true) {
   // A different person signing in on this browser must not inherit the last one's workspace.
   if (getStoredUser()?.id !== user.id) clearSession();
   localStorage.setItem('token', accessToken);
+  if (remember) localStorage.removeItem(BROWSER_ONLY);
+  else localStorage.setItem(BROWSER_ONLY, '1');
   saveUser(user);
 }
 
 export function clearSession() {
   if (typeof window === 'undefined') return;
-  [...TOKEN_KEYS, 'user', 'active_workspace_id', 'activeWorkspaceId'].forEach((key) => localStorage.removeItem(key));
+  [...TOKEN_KEYS, BROWSER_ONLY, 'user', 'active_workspace_id', 'activeWorkspaceId'].forEach((key) => localStorage.removeItem(key));
   sessionStorage.removeItem(COMPOSER_DRAFT);
   writeRoleCookie('', 0);
   ['accessToken', 'auth_token', 'access_token'].forEach((name) => { document.cookie = `${name}=; path=/; max-age=0`; });
+}
+
+/** Removes what a browser-only sign-in left behind after the browser was closed. */
+export function clearEndedSession() {
+  if (localStorage.getItem(BROWSER_ONLY) && !document.cookie.split('; ').some((c) => c.startsWith(`${ROLE_COOKIE}=`))) clearSession();
 }
 
 export function redirectToLogin() {

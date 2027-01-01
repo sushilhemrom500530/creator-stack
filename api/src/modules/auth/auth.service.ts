@@ -33,12 +33,13 @@ const DUMMY_HASH = '$2b$10$hmKPd1WjdhkVZMsElJk6tuj6LHcYZWrsiDkIOqsg0KeEY2M.KxA0a
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
 const generateOtp = () => randomInt(100000, 1000000).toString();
 
-interface RefreshPayload { sub: string; sid: string; exp: number }
+interface RefreshPayload { sub: string; sid: string; exp: number; remember?: boolean }
 
 export interface IssuedTokens {
   accessToken: string;
   /** Absent when another tab already rotated the token; the current cookie must then be kept. */
   refreshToken?: string;
+  /** Missing when the browser should forget the sign-in on closing. */
   refreshExpiresAt?: Date;
 }
 
@@ -175,7 +176,7 @@ export class AuthService {
     }
 
     await this.limits.reset('login', email);
-    const { tokens, sessionCount } = await this.startSession(user, req);
+    const { tokens, sessionCount } = await this.startSession(user, req, loginDto.remember !== false);
     this.audit(user, 'LOGIN', 'auth', req);
     return {
       message: 'Login successful',
@@ -203,7 +204,7 @@ export class AuthService {
     if (!user || !session) throw expired();
 
     const presented = sha256(refreshToken);
-    const next = this.signRefreshToken(String(user._id), payload.sid);
+    const next = this.signRefreshToken(String(user._id), payload.sid, payload.remember !== false);
     const rotated = await this.userModel.updateOne(
       { _id: user._id, sessions: { $elemMatch: { sessionId: payload.sid, refreshTokenHash: presented } } },
       {
@@ -353,9 +354,9 @@ export class AuthService {
   }
 
   /** Used by every sign-in method so they all get the same tracked, revocable session. */
-  async startSession(user: UserDocument, req?: any): Promise<{ tokens: IssuedTokens; sessionCount: number }> {
+  async startSession(user: UserDocument, req?: any, remember = true): Promise<{ tokens: IssuedTokens; sessionCount: number }> {
     const sessionId = randomUUID();
-    const refresh = this.signRefreshToken(String(user._id), sessionId);
+    const refresh = this.signRefreshToken(String(user._id), sessionId, remember);
     const userAgent = String(req?.headers?.['user-agent'] || '');
     const now = new Date();
     const updated = await this.userModel.findOneAndUpdate(
@@ -401,13 +402,14 @@ export class AuthService {
     return this.jwtService.sign({ sub: String(user._id), email: user.email, roles: user.roles, sid });
   }
 
-  private signRefreshToken(userId: string, sid: string) {
-    const token = this.jwtService.sign({ sub: userId, sid, jti: randomUUID() }, {
+  /** The choice travels in the token, so it still holds after each refresh. */
+  private signRefreshToken(userId: string, sid: string, remember: boolean) {
+    const token = this.jwtService.sign({ sub: userId, sid, jti: randomUUID(), ...(remember ? {} : { remember }) }, {
       secret: this.refreshSecret(),
       expiresIn: (this.configService.get<string>('jwt.refreshExpiresIn') || '7d') as any,
     });
     const { exp } = this.jwtService.decode<{ exp: number }>(token);
-    return { token, hash: sha256(token), expiresAt: new Date(exp * 1000) };
+    return { token, hash: sha256(token), expiresAt: remember ? new Date(exp * 1000) : undefined };
   }
 
   private signVerificationToken(email: string, tempUserId: string) {

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Input, Button, Checkbox, Modal, App } from "antd";
@@ -20,7 +20,7 @@ import {
 import SocialLogin from "../social-login";
 import Logo from "@/components/reuseable/logo";
 import { authApi } from "@/lib/api";
-import { homePathFor, safeRedirect, saveSession } from "@/lib/session";
+import { clearEndedSession, homePathFor, safeRedirect, saveSession } from "@/lib/session";
 
 function LoginForm() {
     const { message } = App.useApp();
@@ -42,6 +42,8 @@ function LoginForm() {
     const [newPassword, setNewPassword] = useState("");
     const [isForgotLoading, setIsForgotLoading] = useState(false);
 
+    useEffect(clearEndedSession, []);
+
     const handleLogin = async (e: React.FormEvent) => {
         e.preventDefault();
 
@@ -55,10 +57,11 @@ function LoginForm() {
             const res = await authApi.login({
                 email: email.trim().toLowerCase(),
                 password,
+                remember: rememberMe,
             });
 
             if (res?.accessToken) {
-                saveSession(res.accessToken, res.user);
+                saveSession(res.accessToken, res.user, rememberMe);
 
                 message.success(`Welcome back, ${res.user?.name || "Creator"}! 🚀`);
 
@@ -272,7 +275,7 @@ function LoginForm() {
                                 onChange={(e) => setRememberMe(e.target.checked)}
                                 className="text-slate-600 text-xs font-medium"
                             >
-                                Keep me signed in for 7 days
+                                Keep me signed in on this device
                             </Checkbox>
                         </div>
 
