@@ -171,6 +171,7 @@ test('reports hide previous account data on failure and recover without losing f
     await page.getByRole('button', { name: 'Retry', exact: true }).click();
     await expect(page.getByText('Instagram studio launch')).toBeVisible();
     await expect(page.getByRole('main').getByRole('alert')).toHaveCount(0);
+    await expect(page.getByRole('main').getByRole('alert')).toHaveCount(0);
 });
 
 test('report refresh updates platform metrics for the selected account', async ({ page }) => {

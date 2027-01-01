@@ -1,6 +1,6 @@
 import { mkdirSync } from 'fs';
 import { resolve } from 'path';
-import { chromium, expect as uiExpect, Browser, BrowserContext, Page } from '../../ui/node_modules/@playwright/test';
+import { chromium, expect as uiExpect, Browser, BrowserContext, Page } from '@playwright/test';
 import { createNotificationFixture, NotificationFixture } from './notifications.fixture';
 
 jest.setTimeout(120000);
